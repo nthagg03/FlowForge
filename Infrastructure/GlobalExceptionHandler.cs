@@ -1,6 +1,5 @@
 using FlowForge.Exceptions;
 using Microsoft.AspNetCore.Diagnostics;
-using Microsoft.AspNetCore.Mvc;
 
 namespace FlowForge.Infrastructure;
 
@@ -11,10 +10,12 @@ namespace FlowForge.Infrastructure;
 public sealed class GlobalExceptionHandler : IExceptionHandler
 {
     private readonly ILogger<GlobalExceptionHandler> _logger;
+    private readonly IProblemDetailsService _problemDetailsService;
 
-    public GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger)
+    public GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger, IProblemDetailsService problemDetailsService)
     {
         _logger = logger;
+        _problemDetailsService = problemDetailsService;
     }
 
     public async ValueTask<bool> TryHandleAsync(
@@ -22,6 +23,11 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         Exception exception,
         CancellationToken cancellationToken)
     {
+        if (exception is OperationCanceledException || httpContext.RequestAborted.IsCancellationRequested)
+        {
+            return true;
+        }
+
         var (statusCode, detail) = exception switch
         {
             NotFoundException ex     => (StatusCodes.Status404NotFound,      ex.Message),
@@ -35,14 +41,15 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
             _logger.LogError(exception, "Unhandled exception");
         }
 
-        var problem = new ProblemDetails
+        await _problemDetailsService.WriteAsync(new ProblemDetailsContext
         {
-            Status = statusCode,
-            Detail = detail
-        };
-
-        httpContext.Response.StatusCode = statusCode;
-        await httpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
+            HttpContext = httpContext,
+            ProblemDetails = new Microsoft.AspNetCore.Mvc.ProblemDetails
+            {
+                Status = statusCode,
+                Detail = detail
+            }
+        });
         return true;
     }
 }

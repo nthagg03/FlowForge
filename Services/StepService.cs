@@ -1,5 +1,7 @@
+using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
+using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Interfaces;
 
@@ -16,33 +18,46 @@ public class StepService : IStepService
         _stepRepository = stepRepository;
     }
 
-    public async Task<bool> WorkflowExistsAsync(int workflowId)
+    public async Task<List<Step>> GetStepsByWorkflowIdAsync(int workflowId)
     {
-        return await _workflowRepository.GetWorkflowByIdAsync(workflowId) is not null;
+        await EnsureWorkflowExistsAsync(workflowId);
+        return await _stepRepository.GetStepsByWorkflowIdAsync(workflowId);
     }
 
-    public Task<List<Step>> GetStepsByWorkflowIdAsync(int workflowId)
+    public async Task<Step?> GetStepByIdAsync(int workflowId, int id)
     {
-        return _stepRepository.GetStepsByWorkflowIdAsync(workflowId);
+        await EnsureWorkflowExistsAsync(workflowId);
+        return await _stepRepository.GetStepByIdAsync(workflowId, id);
     }
 
-    public Task<Step?> GetStepByIdAsync(int workflowId, int id)
+    public async Task<Step> CreateStepAsync(int workflowId, CreateStepDto stepDto)
     {
-        return _stepRepository.GetStepByIdAsync(workflowId, id);
-    }
+        ValidateStep(stepDto.Order, stepDto.ActionType, stepDto.ConfigJson);
+        await EnsureWorkflowExistsAsync(workflowId);
 
-    public Task<Step> CreateStepAsync(int workflowId, CreateStepDto stepDto)
-    {
+        if (await _stepRepository.IsOrderInUseAsync(workflowId, stepDto.Order))
+        {
+            throw new StepOrderConflictException();
+        }
+
         var step = new Step(workflowId, stepDto.Order, stepDto.ConfigJson, stepDto.ActionType);
-        return _stepRepository.CreateStepAsync(step);
+        return await _stepRepository.CreateStepAsync(step);
     }
 
     public async Task<Step?> UpdateStepAsync(int workflowId, int id, UpdateStepDto stepDto)
     {
+        ValidateStep(stepDto.Order, stepDto.ActionType, stepDto.ConfigJson);
+        await EnsureWorkflowExistsAsync(workflowId);
+
         var step = await _stepRepository.GetStepByIdAsync(workflowId, id);
         if (step is null)
         {
             return null;
+        }
+
+        if (await _stepRepository.IsOrderInUseAsync(workflowId, stepDto.Order, id))
+        {
+            throw new StepOrderConflictException();
         }
 
         step.Order = stepDto.Order;
@@ -54,17 +69,39 @@ public class StepService : IStepService
 
     public async Task<bool> DeleteStepAsync(int workflowId, int id)
     {
+        await EnsureWorkflowExistsAsync(workflowId);
         var step = await _stepRepository.GetStepByIdAsync(workflowId, id);
-        return step is not null && await _stepRepository.DeleteStepAsync(step);
+        if (step is null)
+        {
+            return false;
+        }
+
+        if (await _stepRepository.HasExecutionHistoryAsync(id))
+        {
+            throw new StepHasExecutionHistoryException();
+        }
+
+        return await _stepRepository.DeleteStepAsync(step);
     }
 
-    public Task<bool> IsOrderInUseAsync(int workflowId, int order, int? excludedStepId = null)
+    private async Task EnsureWorkflowExistsAsync(int workflowId)
     {
-        return _stepRepository.IsOrderInUseAsync(workflowId, order, excludedStepId);
+        if (!await _workflowRepository.WorkflowExistsAsync(workflowId))
+        {
+            throw new NotFoundException($"Workflow {workflowId} not found.");
+        }
     }
 
-    public Task<bool> HasExecutionHistoryAsync(int stepId)
+    private static void ValidateStep(int order, ActionType actionType, string configJson)
     {
-        return _stepRepository.HasExecutionHistoryAsync(stepId);
+        if (order < 0)
+        {
+            throw new BadRequestException("Order must be zero or greater.");
+        }
+
+        if (!ConfigurationJsonValidator.TryValidateStep(actionType, configJson, out var errorMessage))
+        {
+            throw new BadRequestException(errorMessage);
+        }
     }
 }

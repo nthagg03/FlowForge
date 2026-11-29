@@ -26,9 +26,11 @@ public static class ConfigurationJsonValidator
             case ActionType.CallApi:
                 if (!RequireString(config, "url", out var url, out errorMessage) ||
                     !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                    !string.IsNullOrEmpty(uri.UserInfo) ||
+                    url.Length > 2048)
                 {
-                    errorMessage = "ConfigJson must contain an absolute http or https url for CallApi.";
+                    errorMessage = "ConfigJson must contain an absolute http or https url without user information and at most 2048 characters for CallApi.";
                     return false;
                 }
 
@@ -144,7 +146,7 @@ public static class ConfigurationJsonValidator
 
     private static bool IsHttpMethod(string method)
     {
-        return method.ToUpperInvariant() is "GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD" or "OPTIONS";
+        return method.ToUpperInvariant() is "GET" or "POST" or "PUT" or "PATCH" or "DELETE";
     }
 
     private static bool IsCronExpression(string cron)

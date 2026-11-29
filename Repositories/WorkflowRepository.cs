@@ -2,69 +2,72 @@ using Microsoft.EntityFrameworkCore;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Data;             
 using FlowForge.Models.Entities;
+using FlowForge.Models.Enums;
 
 namespace FlowForge.Repositories;
 
 public class WorkflowRepository : IWorkflowRepository
 {
-    private readonly AppDbContext _dbcontext;
+    private readonly AppDbContext _dbContext;
 
     public WorkflowRepository(AppDbContext dbContext)
     {
-        _dbcontext = dbContext;
+        _dbContext = dbContext;
     }
 
     public async Task<Workflow?> GetWorkflowByIdAsync(int id)
     {
-        return await _dbcontext.Workflows.FindAsync(id);
+        return await _dbContext.Workflows.FindAsync(id);
     }
+
+    public Task<bool> WorkflowExistsAsync(int id) =>
+        _dbContext.Workflows.AnyAsync(workflow => workflow.Id == id);
 
     public Task<Workflow?> GetWorkflowWithStepsAsync(int id)
     {
-        return _dbcontext.Workflows
+        return _dbContext.Workflows
             .Include(w => w.Steps.OrderBy(s => s.Order))
             .SingleOrDefaultAsync(w => w.Id == id);
     }
 
     public async Task<List<Workflow>> GetAllWorkflowsAsync()
     {
-        return await _dbcontext.Workflows.ToListAsync();
+        return await _dbContext.Workflows.ToListAsync();
     }
 
     public async Task<Workflow> CreateWorkflowAsync(Workflow workflow)
     {
-        _dbcontext.Workflows.Add(workflow);
-        await _dbcontext.SaveChangesAsync();
+        _dbContext.Workflows.Add(workflow);
+        await _dbContext.SaveChangesAsync();
         return workflow;
     }
 
-    public async Task<Workflow?> UpdateWorkflowAsync(Workflow workflow)
+    public async Task<Workflow?> UpdateWorkflowAsync(int id, string name, WorkflowStatus status)
     {
-        var existingWorkflow = await _dbcontext.Workflows.FindAsync(workflow.Id);
+        var existingWorkflow = await _dbContext.Workflows.FindAsync(id);
         if (existingWorkflow == null)
         {
             return null;
         }
 
-        existingWorkflow.Name = workflow.Name;
-        existingWorkflow.Status = workflow.Status;
+        existingWorkflow.Name = name;
+        existingWorkflow.Status = status;
 
-        _dbcontext.Workflows.Update(existingWorkflow);
-        await _dbcontext.SaveChangesAsync();
+        await _dbContext.SaveChangesAsync();
 
         return existingWorkflow;
     }
 
     public async Task<bool> DeleteWorkflowAsync(int id)
     {
-        var workflow = await _dbcontext.Workflows.FindAsync(id);
+        var workflow = await _dbContext.Workflows.FindAsync(id);
         if (workflow == null)
         {
             return false;
         }
 
-        _dbcontext.Workflows.Remove(workflow);
-        await _dbcontext.SaveChangesAsync();
+        _dbContext.Workflows.Remove(workflow);
+        await _dbContext.SaveChangesAsync();
         return true;
     }
 }

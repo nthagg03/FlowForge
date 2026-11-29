@@ -1,5 +1,7 @@
+using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
+using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Interfaces;
 
@@ -16,29 +18,32 @@ public class TriggerService : ITriggerService
         _triggerRepository = triggerRepository;
     }
 
-    public async Task<bool> WorkflowExistsAsync(int workflowId)
+    public async Task<List<Trigger>> GetTriggersByWorkflowIdAsync(int workflowId)
     {
-        return await _workflowRepository.GetWorkflowByIdAsync(workflowId) is not null;
+        await EnsureWorkflowExistsAsync(workflowId);
+        return await _triggerRepository.GetTriggersByWorkflowIdAsync(workflowId);
     }
 
-    public Task<List<Trigger>> GetTriggersByWorkflowIdAsync(int workflowId)
+    public async Task<Trigger?> GetTriggerByIdAsync(int workflowId, int id)
     {
-        return _triggerRepository.GetTriggersByWorkflowIdAsync(workflowId);
+        await EnsureWorkflowExistsAsync(workflowId);
+        return await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
     }
 
-    public Task<Trigger?> GetTriggerByIdAsync(int workflowId, int id)
+    public async Task<Trigger> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto)
     {
-        return _triggerRepository.GetTriggerByIdAsync(workflowId, id);
-    }
+        ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
+        await EnsureWorkflowExistsAsync(workflowId);
 
-    public Task<Trigger> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto)
-    {
         var trigger = new Trigger(workflowId, triggerDto.ConfigJson, triggerDto.TriggerType);
-        return _triggerRepository.CreateTriggerAsync(trigger);
+        return await _triggerRepository.CreateTriggerAsync(trigger);
     }
 
     public async Task<Trigger?> UpdateTriggerAsync(int workflowId, int id, UpdateTriggerDto triggerDto)
     {
+        ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
+        await EnsureWorkflowExistsAsync(workflowId);
+
         var trigger = await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
         if (trigger is null)
         {
@@ -53,7 +58,24 @@ public class TriggerService : ITriggerService
 
     public async Task<bool> DeleteTriggerAsync(int workflowId, int id)
     {
+        await EnsureWorkflowExistsAsync(workflowId);
         var trigger = await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
         return trigger is not null && await _triggerRepository.DeleteTriggerAsync(trigger);
+    }
+
+    private async Task EnsureWorkflowExistsAsync(int workflowId)
+    {
+        if (!await _workflowRepository.WorkflowExistsAsync(workflowId))
+        {
+            throw new NotFoundException($"Workflow {workflowId} not found.");
+        }
+    }
+
+    private static void ValidateTrigger(TriggerType triggerType, string configJson)
+    {
+        if (!ConfigurationJsonValidator.TryValidateTrigger(triggerType, configJson, out var errorMessage))
+        {
+            throw new BadRequestException(errorMessage);
+        }
     }
 }

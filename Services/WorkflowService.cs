@@ -1,3 +1,4 @@
+using FlowForge.Exceptions;
 using FlowForge.Models.Entities;
 using FlowForge.Models.DTOs;
 using FlowForge.Repositories.Interfaces;
@@ -32,12 +33,12 @@ public class WorkflowService : IWorkflowService
 
     public async Task<Workflow?> UpdateWorkflowAsync(int id, UpdateWorkflowDto workflowDto)
     {
-        var workflow = new Workflow(workflowDto.Name, string.Empty)
+        if (!Enum.IsDefined(workflowDto.Status))
         {
-            Id = id,
-            Status = workflowDto.Status
-        };
-        return await _workflowRepository.UpdateWorkflowAsync(workflow);
+            throw new BadRequestException("Workflow status is not supported.");
+        }
+
+        return await _workflowRepository.UpdateWorkflowAsync(id, workflowDto.Name, workflowDto.Status);
     }
 
     public async Task<bool> DeleteWorkflowAsync(int id)
