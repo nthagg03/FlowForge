@@ -35,6 +35,7 @@ namespace FlowForge.Migrations
 
                     b.Property<string>("ConfigJson")
                         .IsRequired()
+                        .HasMaxLength(8000)
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("Order")
@@ -103,6 +104,7 @@ namespace FlowForge.Migrations
 
                     b.Property<string>("ConfigJson")
                         .IsRequired()
+                        .HasMaxLength(8000)
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("TriggerType")
@@ -131,11 +133,13 @@ namespace FlowForge.Migrations
 
                     b.Property<string>("CreatedBy")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
 
                     b.Property<string>("Name")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<int>("Status")
                         .HasColumnType("int");

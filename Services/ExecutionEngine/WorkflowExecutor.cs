@@ -64,7 +64,8 @@ public class WorkflowExecutor : IWorkflowExecutor
             TimeSpan.FromSeconds(ExecutionTimeoutSeconds));
         var ct = cts.Token;
 
-        var overallSuccess = true;
+        var overallSuccess = false;
+        var stoppedEarly = false;
 
         try
         {
@@ -77,10 +78,12 @@ public class WorkflowExecutor : IWorkflowExecutor
 
                 if (!stepSuccess)
                 {
-                    overallSuccess = false;
+                    stoppedEarly = true;
                     break; // stop; remaining steps are not run and have no log
                 }
             }
+
+            overallSuccess = !stoppedEarly;
         }
         finally
         {
@@ -124,7 +127,12 @@ public class WorkflowExecutor : IWorkflowExecutor
 
                 lastResult = await handler.ExecuteAsync(step.ConfigJson, ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException)
+            {
+                lastResult = ActionExecutionResult.Failed("Step execution was cancelled or timed out.", isRetryable: false);
+                break;
+            }
+            catch (Exception ex)
             {
                 // Unexpected exception from handler — non-retryable, do not propagate.
                 lastResult = ActionExecutionResult.Failed(
@@ -147,7 +155,15 @@ public class WorkflowExecutor : IWorkflowExecutor
             var delayIndex = attempt - 1; // attempt 1 → delay[0], attempt 2 → delay[1]
             if (delayIndex < RetryDelaysMs.Length)
             {
-                await Task.Delay(RetryDelaysMs[delayIndex], ct);
+                try
+                {
+                    await Task.Delay(RetryDelaysMs[delayIndex], ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    lastResult = ActionExecutionResult.Failed("Step execution was cancelled or timed out.", isRetryable: false);
+                    break;
+                }
             }
         }
 

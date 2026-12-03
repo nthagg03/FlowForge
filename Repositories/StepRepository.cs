@@ -39,7 +39,6 @@ public class StepRepository : IStepRepository
 
     public async Task<Step> UpdateStepAsync(Step step)
     {
-        _dbContext.Steps.Update(step);
         await SaveChangesAsync();
         return step;
     }

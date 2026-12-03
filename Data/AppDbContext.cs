@@ -25,6 +25,14 @@ public class AppDbContext : DbContext
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<Workflow>()
+            .Property(workflow => workflow.Name)
+            .HasMaxLength(200);
+
+        modelBuilder.Entity<Workflow>()
+            .Property(workflow => workflow.CreatedBy)
+            .HasMaxLength(256);
+
+        modelBuilder.Entity<Workflow>()
             .HasMany(workflow => workflow.Triggers)
             .WithOne(trigger => trigger.Workflow)
             .HasForeignKey(trigger => trigger.WorkflowId)
@@ -51,6 +59,14 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Step>()
             .HasIndex(step => new { step.WorkflowId, step.Order })
             .IsUnique();
+
+        modelBuilder.Entity<Step>()
+            .Property(step => step.ConfigJson)
+            .HasMaxLength(8000);
+
+        modelBuilder.Entity<Trigger>()
+            .Property(trigger => trigger.ConfigJson)
+            .HasMaxLength(8000);
 
         modelBuilder.Entity<WorkflowExecution>()
             .HasIndex(execution => new { execution.WorkflowId, execution.StartedAt });

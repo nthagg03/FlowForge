@@ -36,7 +36,6 @@ public class TriggerRepository : ITriggerRepository
 
     public async Task<Trigger> UpdateTriggerAsync(Trigger trigger)
     {
-        _dbContext.Triggers.Update(trigger);
         await _dbContext.SaveChangesAsync();
         return trigger;
     }

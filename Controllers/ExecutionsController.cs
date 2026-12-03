@@ -9,7 +9,7 @@ namespace FlowForge.Controllers;
 [ApiController]
 public class ExecutionsController : ControllerBase
 {
-    private const int MaxPageSize = 100;
+    private const int MaxPageSize = 100, MaxPage = 10000;
 
     private readonly IExecutionRepository _executionRepository;
     private readonly IWorkflowService _workflowService;
@@ -40,7 +40,7 @@ public class ExecutionsController : ControllerBase
         }
 
         pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
-        page = Math.Max(page, 1);
+        page = Math.Clamp(page, 1, MaxPage);
 
         var executions = await _executionRepository.GetExecutionsByWorkflowIdAsync(
             workflowId, page, pageSize);

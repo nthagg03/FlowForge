@@ -181,6 +181,19 @@ Content-Type: application/json
   "configJson": "{\"secret\":\"change-me\"}"
 }
 
+###
+# Cascade-delete test: Steps and Triggers above must still exist at this point.
+DELETE {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}
+
+###
+# Expected: 404 Not Found because deleting the workflow cascades to its steps.
+GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Accept: application/json
+
+###
+# Expected: 404 Not Found because deleting the workflow cascades to its triggers.
+GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/triggers
+Accept: application/json
 
 ###############################################################################
 # 2. PHASE 3 EXECUTION ENGINE SCENARIOS
