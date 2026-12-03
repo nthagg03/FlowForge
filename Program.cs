@@ -26,9 +26,22 @@ builder.Services.AddScoped<IStepService, StepService>();
 builder.Services.AddScoped<ITriggerService, TriggerService>();
 builder.Services.AddScoped<IWorkflowExecutor, WorkflowExecutor>();
 
+// Outbound HTTP client for CallApi action (SSRF-hardened, redirects disabled)
+builder.Services.AddHttpClient(CallApiActionHandler.HttpClientName, client =>
+{
+    client.Timeout = CallApiActionHandler.RequestTimeout;
+})
+.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    ConnectCallback = SsrfProtection.ConnectCallbackAsync,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+});
+
 // Action handlers (singleton — stateless, no DB access)
 builder.Services.AddSingleton<IActionHandler, WriteLogActionHandler>();
 builder.Services.AddSingleton<IActionHandler, SendEmailActionHandler>();
+builder.Services.AddSingleton<IActionHandler, CallApiActionHandler>();
 builder.Services.AddSingleton<IActionHandlerResolver, ActionHandlerResolver>();
 
 // TimeProvider — use system clock; can be replaced in tests
