@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using FlowForge.Models.Enums;
 
@@ -5,6 +6,26 @@ namespace FlowForge.Services;
 
 public static class ConfigurationJsonValidator
 {
+    public const int MaxCallApiUrlLength = 2048;
+    public const int MaxCallApiHeaders = 20;
+    public const int MaxCallApiHeaderNameLength = 256;
+    public const int MaxCallApiHeaderValueLength = 4096;
+    public const int MaxCallApiBodyBytes = 64 * 1024;
+
+    private static readonly HashSet<string> ForbiddenCallApiHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Host",
+        "Content-Length",
+        "Transfer-Encoding",
+        "Connection"
+    };
+
+    public static bool IsForbiddenCallApiHeader(string headerName) =>
+        ForbiddenCallApiHeaders.Contains(headerName);
+
+    public static bool IsSupportedHttpMethod(string method) =>
+        method.ToUpperInvariant() is "GET" or "POST" or "PUT" or "PATCH" or "DELETE";
+
     public static bool TryValidateStep(ActionType actionType, string configJson, out string errorMessage)
     {
         if (!TryReadObject(configJson, out var config, out errorMessage))
@@ -28,24 +49,43 @@ public static class ConfigurationJsonValidator
                     !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
                     (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
                     !string.IsNullOrEmpty(uri.UserInfo) ||
-                    url.Length > 2048)
+                    url.Length > MaxCallApiUrlLength)
                 {
-                    errorMessage = "ConfigJson must contain an absolute http or https url without user information and at most 2048 characters for CallApi.";
+                    errorMessage = $"ConfigJson must contain an absolute http or https url without user information and at most {MaxCallApiUrlLength} characters for CallApi.";
                     return false;
                 }
 
                 if (!RequireString(config, "method", out var method, out errorMessage) ||
-                    !IsHttpMethod(method))
+                    !IsSupportedHttpMethod(method))
                 {
                     errorMessage = "ConfigJson must contain a supported HTTP method for CallApi.";
                     return false;
                 }
 
                 if (config.TryGetProperty("headers", out var headers) &&
-                    headers.ValueKind is not JsonValueKind.Object and not JsonValueKind.Null)
+                    headers.ValueKind != JsonValueKind.Null)
                 {
-                    errorMessage = "headers must be a JSON object when provided.";
-                    return false;
+                    if (!TryValidateCallApiHeaders(headers, out errorMessage))
+                    {
+                        return false;
+                    }
+                }
+
+                if (config.TryGetProperty("body", out var body) &&
+                    body.ValueKind != JsonValueKind.Null)
+                {
+                    if (body.ValueKind != JsonValueKind.String)
+                    {
+                        errorMessage = "body must be a JSON string when provided.";
+                        return false;
+                    }
+
+                    var bodyValue = body.GetString()!;
+                    if (Encoding.UTF8.GetByteCount(bodyValue) > MaxCallApiBodyBytes)
+                    {
+                        errorMessage = $"body must not exceed {MaxCallApiBodyBytes} bytes.";
+                        return false;
+                    }
                 }
 
                 errorMessage = string.Empty;
@@ -144,9 +184,57 @@ public static class ConfigurationJsonValidator
         return RequireString(config, propertyName, out _, out errorMessage);
     }
 
-    private static bool IsHttpMethod(string method)
+    private static bool TryValidateCallApiHeaders(JsonElement headers, out string errorMessage)
     {
-        return method.ToUpperInvariant() is "GET" or "POST" or "PUT" or "PATCH" or "DELETE";
+        if (headers.ValueKind != JsonValueKind.Object)
+        {
+            errorMessage = "headers must be a JSON object when provided.";
+            return false;
+        }
+
+        var count = 0;
+        foreach (var property in headers.EnumerateObject())
+        {
+            count++;
+            if (count > MaxCallApiHeaders)
+            {
+                errorMessage = $"headers must contain at most {MaxCallApiHeaders} entries.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(property.Name) ||
+                property.Name.Length > MaxCallApiHeaderNameLength ||
+                property.Name.Contains('\r') ||
+                property.Name.Contains('\n'))
+            {
+                errorMessage = "Header name is invalid.";
+                return false;
+            }
+
+            if (IsForbiddenCallApiHeader(property.Name))
+            {
+                errorMessage = $"Header '{property.Name}' is not allowed.";
+                return false;
+            }
+
+            if (property.Value.ValueKind != JsonValueKind.String)
+            {
+                errorMessage = $"Header '{property.Name}' value must be a string.";
+                return false;
+            }
+
+            var value = property.Value.GetString()!;
+            if (value.Length > MaxCallApiHeaderValueLength ||
+                value.Contains('\r') ||
+                value.Contains('\n'))
+            {
+                errorMessage = $"Header '{property.Name}' value is invalid or exceeds the maximum allowed length.";
+                return false;
+            }
+        }
+
+        errorMessage = string.Empty;
+        return true;
     }
 
     private static bool IsCronExpression(string cron)
