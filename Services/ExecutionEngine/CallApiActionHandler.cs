@@ -124,8 +124,19 @@ public class CallApiActionHandler : IActionHandler
             _logger.LogWarning("CallApi {Method} to {Host} timed out", httpMethod.Method, uri.Host);
             return ActionExecutionResult.Failed("HTTP request timed out.", isRetryable: true);
         }
-        catch (HttpRequestException)
+        catch (SsrfBlockedException)
         {
+            _logger.LogWarning("CallApi {Method} to {Host} was blocked by SSRF protection", httpMethod.Method, uri.Host);
+            return ActionExecutionResult.Failed(SsrfProtection.BlockedMessage, isRetryable: false);
+        }
+        catch (HttpRequestException ex)
+        {
+            if (SsrfProtection.IsSsrfBlockedException(ex))
+            {
+                _logger.LogWarning("CallApi {Method} to {Host} was blocked by SSRF protection", httpMethod.Method, uri.Host);
+                return ActionExecutionResult.Failed(SsrfProtection.BlockedMessage, isRetryable: false);
+            }
+
             _logger.LogWarning("CallApi {Method} to {Host} failed due to a network error", httpMethod.Method, uri.Host);
             return ActionExecutionResult.Failed("HTTP request failed due to a network error.", isRetryable: true);
         }
