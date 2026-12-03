@@ -41,6 +41,8 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
             _logger.LogError(exception, "Unhandled exception");
         }
 
+        httpContext.Response.StatusCode = statusCode;
+
         await _problemDetailsService.WriteAsync(new ProblemDetailsContext
         {
             HttpContext = httpContext,

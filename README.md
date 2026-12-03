@@ -18,7 +18,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 - **Repositories**: Data access layer isolating Entity Framework Core (`WorkflowRepository`, `StepRepository`, `TriggerRepository`, `ExecutionRepository`).
 - **Services/ExecutionEngine**: Core workflow execution engine:
   - `IWorkflowExecutor` / `WorkflowExecutor`: Manages workflow lifecycle, step execution loops, retries, and failure handling.
-  - `IActionHandler`: Action contracts and concrete implementations (`WriteLogActionHandler`, `SendEmailActionHandler`).
+  - `IActionHandler`: Action contracts and concrete implementations (`WriteLogActionHandler`, `SendEmailActionHandler`, `CallApiActionHandler`).
   - `IActionHandlerResolver` / `ActionHandlerResolver`: Singleton resolver dispatching actions by `ActionType`.
 - **Infrastructure**: Centralized exception handling (`GlobalExceptionHandler`) implementing `IExceptionHandler` and outputting standard RFC 9457 `ProblemDetails`.
 
@@ -41,7 +41,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - An initial `WorkflowExecution` record with status `Running` is persisted immediately to establish an `Id`.
   - Sequential step execution ordered by `Order` ascending.
   - Each step creates a `StepExecutionLog` persisted immediately for real-time tracking.
-  - **Guaranteed Finalization**: Handled in a `finally` block ensuring no execution is left in the `Running` state even if an unexpected failure or DB issue occurs.
+  - **Finalization Guarantee**: Handled in a `finally` block so application errors (unexpected exceptions, cancellation, or timeout) always finalize the execution status. If the database itself fails while saving, a record may remain `Running` (Phase 4 will add startup recovery to clean up stale `Running` records).
 - **Retry Mechanism**:
   - Up to 3 attempts with configurable exponential backoff delays (`[1000ms, 2000ms]`).
   - Retries are only performed when `ActionExecutionResult.IsRetryable` is `true`.
@@ -51,7 +51,28 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - Does **not** pass `HttpContext.RequestAborted` directly to the workflow execution loop, ensuring atomic execution recording even if the client disconnects.
 - **Data Protection**:
   - Step `Output` is truncated to 2000 characters to match database column limits.
-  - Sensitive configurations and credentials are excluded from execution logs and outputs.
+  - Request header values and request bodies are never written to logs, `Output`, or `ErrorMessage`.
+
+### 3. `CallApi` Action Security & Reliability
+- **SSRF Protection**:
+  - **Runtime URL validation**: Re-validates stored configuration on every execution (`http`/`https` schemes only, no userinfo, URL length ≤ 2048 characters).
+  - **Connection-time IP filtering (`SocketsHttpHandler.ConnectCallback`)**: Resolves DNS once, filters out disallowed addresses, and connects directly to the validated IP to prevent DNS rebinding. Blocks loopback (`127.0.0.0/8`, `::1`), private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), unspecified (`0.0.0.0/8`, `::`), multicast (`224.0.0.0/4`, `ff00::/8`), reserved/broadcast (`240.0.0.0/4`), IPv6 ULA (`fc00::/7`), and IPv4-mapped IPv6 (`::ffff:a.b.c.d`, evaluated against the inner IPv4 address).
+  - **No automatic redirects**: `AllowAutoRedirect = false`; any `3xx` response fails immediately without retrying.
+  - **Generic block responses**: Blocked targets fail non-retryably with `"Target address is not allowed."` without exposing resolved IPs or internal network details.
+- **Size & Header Limits**:
+  - Rejects `Host`, `Content-Length`, `Transfer-Encoding`, and `Connection` headers; enforces at most 20 headers and a 4096-character header value limit (validated at step creation with `400 Bad Request` and re-checked at runtime).
+  - Request body limited to 64 KB.
+  - Response reading uses `HttpCompletionOption.ResponseHeadersRead` and reads at most 64 KB; `Output` records the status code, reason phrase, and up to 1000 characters of the response body (response headers are not persisted).
+- **Timeouts & Retry Classification**:
+  - 15-second per-request timeout using a `CancellationTokenSource` linked to the executor's 60-second token (executor cancellation rethrows `OperationCanceledException`; per-request timeout returns a retryable failure).
+  - `2xx`: success.
+  - `408`, `429`, `5xx`, `HttpRequestException`, and per-request timeouts: retryable failure.
+  - `3xx`, other `4xx`, SSRF blocks, and invalid configuration: non-retryable failure.
+- **Data Privacy**: Request header values and request bodies are never written to application logs, `Output`, or `ErrorMessage`.
+
+### 4. Current Security Limitations
+- **`ConfigJson` Storage**: Step and trigger `ConfigJson` is currently stored as plaintext in SQL Server. Do **not** store secrets, API keys, or credentials in `ConfigJson` yet.
+- **Authentication**: The API does not currently enforce authentication or authorization. Run FlowForge in local development only until authentication is added in Phase 5.
 
 ---
 
@@ -63,7 +84,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `POST` | `/api/workflows` | Create a new workflow (Draft status by default) |
 | `GET` | `/api/workflows` | List all workflows |
 | `GET` | `/api/workflows/{id}` | Get workflow by ID |
-| `PUT` | `/api/workflows/{id}` | Update workflow name and status (`0 = Draft`, `1 = Active`) |
+| `PUT` | `/api/workflows/{id}` | Update workflow name and status (`0 = Draft`, `1 = Active`, `2 = Inactive`) |
 | `DELETE` | `/api/workflows/{id}` | Delete workflow and cascade-delete steps & triggers |
 | `POST` | `/api/workflows/{id}/run` | Execute workflow synchronously (`TriggerType.Manual`) |
 
@@ -75,6 +96,15 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `GET` | `/api/workflows/{workflowId}/steps/{id}` | Get step by ID |
 | `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order |
 | `DELETE` | `/api/workflows/{workflowId}/steps/{id}` | Delete step (prevents deletion if execution logs exist -> `409 Conflict`) |
+
+### Triggers
+| Method | Route | Description |
+|---|---|---|
+| `POST` | `/api/workflows/{workflowId}/triggers` | Add a trigger to a workflow (`0 = Schedule`, `1 = Webhook`, `2 = Manual`) |
+| `GET` | `/api/workflows/{workflowId}/triggers` | List all triggers for a workflow |
+| `GET` | `/api/workflows/{workflowId}/triggers/{id}` | Get trigger by ID |
+| `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration |
+| `DELETE` | `/api/workflows/{workflowId}/triggers/{id}` | Delete trigger |
 
 ### Executions
 | Method | Route | Description |

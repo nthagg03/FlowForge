@@ -439,3 +439,526 @@ Accept: application/json
 
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}/steps/{{step1WithLogsId}}
 Accept: application/json
+
+###############################################################################
+# 3. PHASE 3 PART 3 - CALLAPI & SSRF PROTECTION SCENARIOS
+# Note: httpbin.org is a public external service and can occasionally be slow
+# or intermittent. Retry or point to another reachable HTTPS test endpoint if
+# httpbin.org is temporarily unavailable.
+###############################################################################
+
+# =============================================================================
+# Scenario 1: CallApi to https://httpbin.org/get
+# Expected: Execution Status = Success (1), step Output starts with "200 OK"
+# =============================================================================
+
+# @name createCallApiOkWorkflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "CallApi 200 OK Test",
+  "createdBy": "tester@example.com"
+}
+
+###
+@callApiOkWorkflowId = {{createCallApiOkWorkflow.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}
+Content-Type: application/json
+
+{
+  "name": "CallApi 200 OK Test",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/get\",\"method\":\"GET\",\"headers\":{\"X-FlowForge-Test\":\"ok\"}}"
+}
+
+###
+# @name runCallApiOk
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}/run
+Accept: application/json
+
+###
+@callApiOkExecId = {{runCallApiOk.response.body.$.id}}
+
+###
+GET {{FlowForge_HostAddress}}/api/executions/{{callApiOkExecId}}
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 2: CallApi to https://httpbin.org/status/500 (Retryable 5xx)
+# Expected: AttemptCount = 3, Execution Status = Failed (2), Step 2 never runs
+# =============================================================================
+
+# @name createCallApi500Workflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "CallApi 500 Retry Test",
+  "createdBy": "tester@example.com"
+}
+
+###
+@callApi500WorkflowId = {{createCallApi500Workflow.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}
+Content-Type: application/json
+
+{
+  "name": "CallApi 500 Retry Test",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/status/500\",\"method\":\"GET\"}"
+}
+
+###
+# Step 2 should NOT run when Step 1 fails.
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 1,
+  "actionType": 2,
+  "configJson": "{\"message\":\"This step must not execute\"}"
+}
+
+###
+# @name runCallApi500
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}/run
+Accept: application/json
+
+###
+@callApi500ExecId = {{runCallApi500.response.body.$.id}}
+
+###
+GET {{FlowForge_HostAddress}}/api/executions/{{callApi500ExecId}}
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 3: CallApi to https://httpbin.org/status/404 (Non-retryable 4xx)
+# Expected: AttemptCount = 1, Execution Status = Failed (2)
+# =============================================================================
+
+# @name createCallApi404Workflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "CallApi 404 Non-Retryable Test",
+  "createdBy": "tester@example.com"
+}
+
+###
+@callApi404WorkflowId = {{createCallApi404Workflow.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{callApi404WorkflowId}}
+Content-Type: application/json
+
+{
+  "name": "CallApi 404 Non-Retryable Test",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApi404WorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/status/404\",\"method\":\"GET\"}"
+}
+
+###
+# @name runCallApi404
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApi404WorkflowId}}/run
+Accept: application/json
+
+###
+@callApi404ExecId = {{runCallApi404.response.body.$.id}}
+
+###
+GET {{FlowForge_HostAddress}}/api/executions/{{callApi404ExecId}}
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 4: CallApi to https://httpbin.org/delay/20 (Per-request 15s timeout)
+# Expected: Request times out (retryable, up to 3 attempts within 60s budget),
+# Execution Status = Failed (2).
+# Note: Public httpbin.org may cap /delay at 10s or return 400 intermittently.
+# =============================================================================
+
+# @name createCallApiTimeoutWorkflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "CallApi Timeout Test",
+  "createdBy": "tester@example.com"
+}
+
+###
+@callApiTimeoutWorkflowId = {{createCallApiTimeoutWorkflow.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{callApiTimeoutWorkflowId}}
+Content-Type: application/json
+
+{
+  "name": "CallApi Timeout Test",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApiTimeoutWorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/delay/20\",\"method\":\"GET\"}"
+}
+
+###
+# @name runCallApiTimeout
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApiTimeoutWorkflowId}}/run
+Accept: application/json
+
+###
+@callApiTimeoutExecId = {{runCallApiTimeout.response.body.$.id}}
+
+###
+GET {{FlowForge_HostAddress}}/api/executions/{{callApiTimeoutExecId}}
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 5: SSRF Blocking (localhost, 127.0.0.1, 169.254.169.254, 10.0.0.1)
+# Expected: AttemptCount = 1, Status = Failed (2),
+# ErrorMessage = "Target address is not allowed."
+# =============================================================================
+
+# 5a. localhost
+# @name createSsrfLocalhost
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - localhost",
+  "createdBy": "tester@example.com"
+}
+
+###
+@ssrfLocalhostId = {{createSsrfLocalhost.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfLocalhostId}}
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - localhost",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLocalhostId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"http://localhost:5083/api/workflows\",\"method\":\"GET\"}"
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLocalhostId}}/run
+Accept: application/json
+
+###
+# 5b. 127.0.0.1 (loopback IPv4)
+# @name createSsrfLoopback
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - 127.0.0.1",
+  "createdBy": "tester@example.com"
+}
+
+###
+@ssrfLoopbackId = {{createSsrfLoopback.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfLoopbackId}}
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - 127.0.0.1",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLoopbackId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"http://127.0.0.1\",\"method\":\"GET\"}"
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLoopbackId}}/run
+Accept: application/json
+
+###
+# 5c. 169.254.169.254 (link-local / cloud metadata)
+# @name createSsrfMetadata
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - 169.254.169.254",
+  "createdBy": "tester@example.com"
+}
+
+###
+@ssrfMetadataId = {{createSsrfMetadata.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfMetadataId}}
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - 169.254.169.254",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfMetadataId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"http://169.254.169.254\",\"method\":\"GET\"}"
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfMetadataId}}/run
+Accept: application/json
+
+###
+# 5d. 10.0.0.1 (private RFC 1918)
+# @name createSsrfPrivate
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - 10.0.0.1",
+  "createdBy": "tester@example.com"
+}
+
+###
+@ssrfPrivateId = {{createSsrfPrivate.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfPrivateId}}
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - 10.0.0.1",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfPrivateId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"http://10.0.0.1\",\"method\":\"GET\"}"
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfPrivateId}}/run
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 6: Redirect to internal address (AllowAutoRedirect = false)
+# Expected: Does NOT follow redirect, AttemptCount = 1, Status = Failed (2)
+# =============================================================================
+
+# @name createSsrfRedirect
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - Redirect to 127.0.0.1",
+  "createdBy": "tester@example.com"
+}
+
+###
+@ssrfRedirectId = {{createSsrfRedirect.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfRedirectId}}
+Content-Type: application/json
+
+{
+  "name": "SSRF Test - Redirect to 127.0.0.1",
+  "status": 1
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfRedirectId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/redirect-to?url=http://127.0.0.1\",\"method\":\"GET\"}"
+}
+
+###
+# @name runSsrfRedirect
+POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfRedirectId}}/run
+Accept: application/json
+
+###
+@ssrfRedirectExecId = {{runSsrfRedirect.response.body.$.id}}
+
+###
+GET {{FlowForge_HostAddress}}/api/executions/{{ssrfRedirectExecId}}
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 7: Forbidden Header ("Host") Rejected at Step Creation
+# Expected: 400 Bad Request (ProblemDetails)
+# =============================================================================
+
+POST {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 99,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/get\",\"method\":\"GET\",\"headers\":{\"Host\":\"evil.example.com\"}}"
+}
+
+
+# =============================================================================
+# Scenario 8: Full Pipeline (WriteLog -> CallApi -> SendEmail)
+# Expected: All 3 steps succeed, Execution Status = Success (1)
+# =============================================================================
+
+# @name createFullPipeline
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "Full Pipeline - WriteLog + CallApi + SendEmail",
+  "createdBy": "tester@example.com"
+}
+
+###
+@fullPipelineId = {{createFullPipeline.response.body.$.id}}
+
+###
+PUT {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}
+Content-Type: application/json
+
+{
+  "name": "Full Pipeline - WriteLog + CallApi + SendEmail",
+  "status": 1
+}
+
+###
+# @name createFullPipelineStep1
+POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 2,
+  "configJson": "{\"message\":\"Starting full pipeline\"}"
+}
+
+###
+@fullPipelineStep1Id = {{createFullPipelineStep1.response.body.$.id}}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps
+Content-Type: application/json
+
+{
+  "order": 1,
+  "actionType": 1,
+  "configJson": "{\"url\":\"https://httpbin.org/get\",\"method\":\"GET\"}"
+}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps
+Content-Type: application/json
+
+{
+  "order": 2,
+  "actionType": 0,
+  "configJson": "{\"to\":\"ops@example.com\",\"subject\":\"Pipeline Done\",\"body\":\"All steps completed\"}"
+}
+
+###
+# @name runFullPipeline
+POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/run
+Accept: application/json
+
+###
+@fullPipelineExecId = {{runFullPipeline.response.body.$.id}}
+
+###
+GET {{FlowForge_HostAddress}}/api/executions/{{fullPipelineExecId}}
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 9: Delete Step With Logs (409) vs Delete Workflow With History (204)
+# Expected:
+# - Deleting a step that has StepExecutionLogs returns 409 Conflict
+# - Deleting a workflow that has execution history succeeds with 204 No Content
+# =============================================================================
+
+# 9a. Expected: 409 Conflict
+DELETE {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps/{{fullPipelineStep1Id}}
+Accept: application/json
+
+###
+# 9b. Expected: 204 No Content
+DELETE {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}
+Accept: application/json
