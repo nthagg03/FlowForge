@@ -1,5 +1,6 @@
 using FlowForge.Data;
 using FlowForge.Models.Entities;
+using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
@@ -57,5 +58,25 @@ public class ExecutionRepository : IExecutionRepository
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
+    }
+
+    /// <summary>
+    /// Marks any executions and step logs still in Running state (e.g., after an unexpected
+    /// process crash or database outage) as Failed on startup.
+    /// </summary>
+    public async Task<int> MarkStaleRunningExecutionsAsFailedAsync(DateTime completedAt, string errorMessage)
+    {
+        await _dbContext.StepExecutionLogs
+            .Where(l => l.Status == ExecutionStatus.Running)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(l => l.Status, ExecutionStatus.Failed)
+                .SetProperty(l => l.CompletedAt, completedAt)
+                .SetProperty(l => l.ErrorMessage, errorMessage));
+
+        return await _dbContext.WorkflowExecutions
+            .Where(e => e.Status == ExecutionStatus.Running)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(e => e.Status, ExecutionStatus.Failed)
+                .SetProperty(e => e.CompletedAt, completedAt));
     }
 }

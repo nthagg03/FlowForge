@@ -962,3 +962,134 @@ Accept: application/json
 # 9b. Expected: 204 No Content
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}
 Accept: application/json
+
+###############################################################################
+# 4. PHASE 4 - AUTOMATION (WEBHOOK & SCHEDULE TRIGGERS WITH HANGFIRE)
+# Hangfire Dashboard: {{FlowForge_HostAddress}}/hangfire (local requests only)
+###############################################################################
+
+# =============================================================================
+# Scenario 1: Webhook Trigger (POST /api/webhooks/{triggerId})
+# =============================================================================
+
+# @name createWebhookWorkflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "Webhook Automation Pipeline",
+  "createdBy": "tester@example.com"
+}
+
+###
+@webhookWorkflowId = {{createWebhookWorkflow.response.body.$.id}}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 2,
+  "configJson": "{\"message\":\"Triggered via webhook\"}"
+}
+
+###
+# @name createWebhookTrigger
+POST {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}/triggers
+Content-Type: application/json
+
+{
+  "triggerType": 1,
+  "configJson": "{\"secret\":\"my-webhook-secret\"}"
+}
+
+###
+@webhookTriggerId = {{createWebhookTrigger.response.body.$.id}}
+
+###
+# Expected: 409 Conflict because workflow is still Draft (status = 0).
+POST {{FlowForge_HostAddress}}/api/webhooks/{{webhookTriggerId}}
+X-Webhook-Secret: my-webhook-secret
+
+###
+# Activate workflow (status = 1)
+PUT {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}
+Content-Type: application/json
+
+{
+  "name": "Webhook Automation Pipeline",
+  "status": 1
+}
+
+###
+# Expected: 401 Unauthorized because X-Webhook-Secret is invalid.
+POST {{FlowForge_HostAddress}}/api/webhooks/{{webhookTriggerId}}
+X-Webhook-Secret: wrong-secret
+
+###
+# Expected: 202 Accepted (enqueued in Hangfire; runs asynchronously).
+POST {{FlowForge_HostAddress}}/api/webhooks/{{webhookTriggerId}}
+X-Webhook-Secret: my-webhook-secret
+
+###
+# Check execution history -> TriggerType = 1 (Webhook), Status = 1 (Success)
+GET {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}/executions
+Accept: application/json
+
+
+# =============================================================================
+# Scenario 2: Schedule Trigger (Hangfire Recurring Job: */1 * * * *)
+# =============================================================================
+
+# @name createScheduleWorkflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Content-Type: application/json
+
+{
+  "name": "Every-Minute Scheduled Pipeline",
+  "createdBy": "tester@example.com"
+}
+
+###
+@scheduleWorkflowId = {{createScheduleWorkflow.response.body.$.id}}
+
+###
+POST {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}/steps
+Content-Type: application/json
+
+{
+  "order": 0,
+  "actionType": 2,
+  "configJson": "{\"message\":\"Triggered via Hangfire cron schedule\"}"
+}
+
+###
+# @name createScheduleTrigger
+POST {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}/triggers
+Content-Type: application/json
+
+{
+  "triggerType": 0,
+  "configJson": "{\"cron\":\"*/1 * * * *\"}"
+}
+
+###
+# Activate workflow -> registers recurring job in Hangfire immediately.
+PUT {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}
+Content-Type: application/json
+
+{
+  "name": "Every-Minute Scheduled Pipeline",
+  "status": 1
+}
+
+###
+# Wait ~1 minute, then check execution history -> TriggerType = 0 (Schedule), Status = 1 (Success)
+GET {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}/executions
+Accept: application/json
+
+###
+# Cleanup: deleting the workflow removes its Hangfire recurring job as well.
+DELETE {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}
+Accept: application/json

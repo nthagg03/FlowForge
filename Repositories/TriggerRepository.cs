@@ -1,5 +1,6 @@
 using FlowForge.Data;
 using FlowForge.Models.Entities;
+using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
@@ -25,6 +26,24 @@ public class TriggerRepository : ITriggerRepository
     {
         return _dbContext.Triggers
             .SingleOrDefaultAsync(trigger => trigger.WorkflowId == workflowId && trigger.Id == id);
+    }
+
+    public Task<Trigger?> GetTriggerWithWorkflowByIdAsync(int id)
+    {
+        return _dbContext.Triggers
+            .Include(trigger => trigger.Workflow)
+                .ThenInclude(workflow => workflow.Steps)
+            .SingleOrDefaultAsync(trigger => trigger.Id == id);
+    }
+
+    public Task<List<Trigger>> GetActiveScheduleTriggersAsync()
+    {
+        return _dbContext.Triggers
+            .Include(trigger => trigger.Workflow)
+            .Where(trigger =>
+                trigger.TriggerType == TriggerType.Schedule &&
+                trigger.Workflow.Status == WorkflowStatus.Active)
+            .ToListAsync();
     }
 
     public async Task<Trigger> CreateTriggerAsync(Trigger trigger)

@@ -20,6 +20,11 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `IWorkflowExecutor` / `WorkflowExecutor`: Manages workflow lifecycle, step execution loops, retries, and failure handling.
   - `IActionHandler`: Action contracts and concrete implementations (`WriteLogActionHandler`, `SendEmailActionHandler`, `CallApiActionHandler`).
   - `IActionHandlerResolver` / `ActionHandlerResolver`: Singleton resolver dispatching actions by `ActionType`.
+- **Services/Automation**: Background job automation powered by Hangfire (SQL Server storage):
+  - `IWorkflowJobRunner` / `WorkflowJobRunner`: Executes scheduled and webhook-triggered workflows in Hangfire background workers (with `[AutomaticRetry(Attempts = 0)]` so Hangfire does not stack retries on top of `WorkflowExecutor`).
+  - `IScheduleSyncService` / `HangfireScheduleSyncService`: Synchronizes `Schedule` triggers with Hangfire recurring jobs on trigger/workflow create, update, status change, and delete.
+  - `IWebhookService` / `WebhookService`: Authenticates public webhook calls with constant-time secret comparison and enqueues execution in Hangfire.
+  - `AutomationStartupService`: Startup hosted service that recovers stale `Running` executions/step logs as `Failed` and reconciles active `Schedule` triggers with Hangfire.
 - **Infrastructure**: Centralized exception handling (`GlobalExceptionHandler`) implementing `IExceptionHandler` and outputting standard RFC 9457 `ProblemDetails`.
 
 ---
@@ -41,7 +46,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - An initial `WorkflowExecution` record with status `Running` is persisted immediately to establish an `Id`.
   - Sequential step execution ordered by `Order` ascending.
   - Each step creates a `StepExecutionLog` persisted immediately for real-time tracking.
-  - **Finalization Guarantee**: Handled in a `finally` block so application errors (unexpected exceptions, cancellation, or timeout) always finalize the execution status. If the database itself fails while saving, a record may remain `Running` (Phase 4 will add startup recovery to clean up stale `Running` records).
+  - **Finalization Guarantee**: Handled in a `finally` block so application errors (unexpected exceptions, cancellation, or timeout) always finalize the execution status. If the database itself fails while saving or the process crashes unexpectedly, `AutomationStartupService` marks stale `Running` executions and step logs as `Failed` on the next startup.
 - **Retry Mechanism**:
   - Up to 3 attempts with configurable exponential backoff delays (`[1000ms, 2000ms]`).
   - Retries are only performed when `ActionExecutionResult.IsRetryable` is `true`.
@@ -70,7 +75,17 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `3xx`, other `4xx`, SSRF blocks, and invalid configuration: non-retryable failure.
 - **Data Privacy**: Request header values and request bodies are never written to application logs, `Output`, or `ErrorMessage`.
 
-### 4. Current Security Limitations
+### 4. Automation (Hangfire Background Jobs & Webhooks)
+- **Webhook Triggers (`POST /api/webhooks/{triggerId}`)**:
+  - Public endpoint authenticated via the `X-Webhook-Secret` header compared in constant time (`CryptographicOperations.FixedTimeEquals` over SHA-256 hashes) against the trigger's configured `secret`.
+  - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
+- **Schedule Triggers (Cron)**:
+  - Backed by Hangfire with SQL Server storage (`DefaultConnection`) and Hangfire Dashboard at `/hangfire` (local requests only by default).
+  - Recurring jobs (`schedule-trigger-{triggerId}`) are automatically registered, updated, or removed whenever a trigger or workflow is created, edited, activated/deactivated, or deleted, and reconciled on startup.
+- **Startup Recovery**:
+  - `AutomationStartupService` marks any stale `Running` executions and step logs as `Failed` on startup so records never remain stuck after a crash.
+
+### 5. Current Security Limitations
 - **`ConfigJson` Storage**: Step and trigger `ConfigJson` is currently stored as plaintext in SQL Server. Do **not** store secrets, API keys, or credentials in `ConfigJson` yet.
 - **Authentication**: The API does not currently enforce authentication or authorization. Run FlowForge in local development only until authentication is added in Phase 5.
 
@@ -105,6 +120,12 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `GET` | `/api/workflows/{workflowId}/triggers/{id}` | Get trigger by ID |
 | `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration |
 | `DELETE` | `/api/workflows/{workflowId}/triggers/{id}` | Delete trigger |
+
+### Webhooks & Dashboard
+| Method | Route | Description |
+|---|---|---|
+| `POST` | `/api/webhooks/{triggerId}` | Public webhook trigger authenticated via `X-Webhook-Secret` header (`202 Accepted`, enqueued in Hangfire) |
+| `GET` | `/hangfire` | Hangfire Dashboard for inspecting recurring jobs and background executions (local requests only) |
 
 ### Executions
 | Method | Route | Description |
