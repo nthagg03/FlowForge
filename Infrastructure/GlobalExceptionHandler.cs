@@ -33,6 +33,7 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
             NotFoundException ex     => (StatusCodes.Status404NotFound,      ex.Message),
             ConflictException ex     => (StatusCodes.Status409Conflict,       ex.Message),
             BadRequestException ex   => (StatusCodes.Status400BadRequest,     ex.Message),
+            UnauthorizedException ex => (StatusCodes.Status401Unauthorized,   ex.Message),
             _                        => (StatusCodes.Status500InternalServerError, "An unexpected error occurred.")
         };
 
