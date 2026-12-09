@@ -4,15 +4,28 @@ using Microsoft.EntityFrameworkCore;
 using FlowForge.Repositories;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services;
+using FlowForge.Services.Automation;
 using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Interfaces;
+using Hangfire;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("Connection string 'DefaultConnection' is not configured.");
+
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(connectionString));
+
+// Hangfire background job processing backed by SQL Server
+builder.Services.AddHangfire(config => config
+    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+    .UseSimpleAssemblyNameTypeSerializer()
+    .UseRecommendedSerializerSettings()
+    .UseSqlServerStorage(connectionString));
+builder.Services.AddHangfireServer();
 
 // Repositories
 builder.Services.AddScoped<IWorkflowRepository, WorkflowRepository>();
@@ -25,6 +38,12 @@ builder.Services.AddScoped<IWorkflowService, WorkflowService>();
 builder.Services.AddScoped<IStepService, StepService>();
 builder.Services.AddScoped<ITriggerService, TriggerService>();
 builder.Services.AddScoped<IWorkflowExecutor, WorkflowExecutor>();
+
+// Automation (Hangfire job runner, schedule sync, webhook, startup recovery)
+builder.Services.AddScoped<IWorkflowJobRunner, WorkflowJobRunner>();
+builder.Services.AddScoped<IWebhookService, WebhookService>();
+builder.Services.AddSingleton<IScheduleSyncService, HangfireScheduleSyncService>();
+builder.Services.AddHostedService<AutomationStartupService>();
 
 // Outbound HTTP client for CallApi action (SSRF-hardened, redirects disabled)
 builder.Services.AddHttpClient(CallApiActionHandler.HttpClientName, client =>
@@ -65,6 +84,10 @@ if (app.Environment.IsDevelopment())
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
+
+// Hangfire Dashboard (restricted to local requests by default; secure with auth in Phase 5)
+app.UseHangfireDashboard("/hangfire");
+
 app.MapControllers();
 
 app.Run();
