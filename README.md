@@ -189,5 +189,10 @@ dotnet ef database update
 dotnet run
 ```
 
+### Run Unit Tests
+```bash
+dotnet test FlowForge.slnx
+```
+
 ### Testing the Endpoints
 Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider. The file covers all execution engine scenarios, happy paths, and edge cases.
