@@ -24,7 +24,11 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `IWorkflowJobRunner` / `WorkflowJobRunner`: Executes scheduled and webhook-triggered workflows in Hangfire background workers (with `[AutomaticRetry(Attempts = 0)]` so Hangfire does not stack retries on top of `WorkflowExecutor`).
   - `IScheduleSyncService` / `HangfireScheduleSyncService`: Synchronizes `Schedule` triggers with Hangfire recurring jobs on trigger/workflow create, update, status change, and delete.
   - `IWebhookService` / `WebhookService`: Authenticates public webhook calls with constant-time secret comparison and enqueues execution in Hangfire.
-  - `AutomationStartupService`: Startup hosted service that recovers stale `Running` executions/step logs as `Failed` and reconciles active `Schedule` triggers with Hangfire.
+  - `AutomationStartupService`: Startup hosted service that seeds the optional configured Admin account, recovers stale `Running` executions/step logs as `Failed`, and reconciles active `Schedule` triggers with Hangfire.
+- **Services/Auth**: Authentication and authorization layer:
+  - `IAuthService` / `AuthService`: User registration (`BCrypt.Net-Next` password hashing, always `UserRole.User`) and login.
+  - `IJwtTokenService` / `JwtTokenService`: Generates HMAC-SHA256 JWT Bearer access tokens (`sub`, `email`, `role`).
+  - `ICurrentUserService` / `CurrentUserService`: Resolves authenticated `UserId`, `Email`, and `IsAdmin` from JWT claims.
 - **Infrastructure**: Centralized exception handling (`GlobalExceptionHandler`) implementing `IExceptionHandler` and outputting standard RFC 9457 `ProblemDetails`.
 
 ---
@@ -85,15 +89,34 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 - **Startup Recovery**:
   - `AutomationStartupService` marks any stale `Running` executions and step logs as `Failed` on startup so records never remain stuck after a crash.
 
-### 5. Current Security Limitations
+### 5. Authentication & Ownership Authorization (JWT + BCrypt)
+- **JWT Bearer Authentication**:
+  - `POST /api/auth/register` hashes passwords with BCrypt (`BCrypt.Net-Next`) and always creates accounts with `UserRole.User`.
+  - `POST /api/auth/login` verifies credentials and returns a signed HMAC-SHA256 JWT access token (60-minute expiry by default).
+  - An initial `Admin` account is seeded automatically at startup when `SeedAdmin:Email` and `SeedAdmin:Password` are configured.
+- **Ownership & Role-Based Access**:
+  - Workflows belong to a `User` via foreign key `UserId` (`Users.Id`). `CreateWorkflowDto` no longer accepts `CreatedBy`; ownership is taken directly from the authenticated JWT.
+  - Standard users can only view, modify, delete, and run their own workflows, steps, triggers, and executions; accessing another user's resource returns `403 Forbidden` (`ProblemDetails`).
+  - `Admin` users can access all workflows and executions across users.
+  - `POST /api/webhooks/{triggerId}` remains public (`[AllowAnonymous]`) and authenticates callers via `X-Webhook-Secret`.
+  - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
+
+### 6. Current Security Limitations
 - **`ConfigJson` Storage**: Step and trigger `ConfigJson` is currently stored as plaintext in SQL Server. Do **not** store secrets, API keys, or credentials in `ConfigJson` yet.
-- **Authentication**: The API does not currently enforce authentication or authorization. Run FlowForge in local development only until authentication is added in Phase 5.
+- **Secrets Management**: `Jwt:Key` and `SeedAdmin` credentials must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
 
 ---
 
 ## API Endpoints
 
-### Workflows
+### Auth
+| Method | Route | Description |
+|---|---|---|
+| `POST` | `/api/auth/register` | Register a new `User` account (BCrypt password hash) and return JWT (`201 Created`) |
+| `POST` | `/api/auth/login` | Authenticate with email/password and return JWT (`200 OK`) |
+| `GET` | `/api/auth/me` | Return current authenticated user claims (`[Authorize]`) |
+
+### Workflows (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/workflows` | Create a new workflow (Draft status by default) |
@@ -142,7 +165,12 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 - SQL Server Express / LocalDB
 
 ### Configuration
-Update the database connection string in `appsettings.json` if needed:
+Update the database connection string in `appsettings.json` if needed, then configure `Jwt:Key` (minimum 32 bytes) and optional `SeedAdmin` credentials via `dotnet user-secrets`:
+```bash
+dotnet user-secrets set "Jwt:Key" "your-strong-signing-key-at-least-32-characters"
+dotnet user-secrets set "SeedAdmin:Email" "admin@flowforge.local"
+dotnet user-secrets set "SeedAdmin:Password" "Admin@123456"
+```
 ```json
 {
   "ConnectionStrings": {
