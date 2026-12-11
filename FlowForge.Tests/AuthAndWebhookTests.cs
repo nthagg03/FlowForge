@@ -65,6 +65,19 @@ public class AuthAndWebhookTests
             sut.LoginAsync(new LoginDto { Email = "alice@example.com", Password = "WrongPassword" }));
     }
 
+    [Fact]
+    public async Task AuthService_LoginAsync_LockedMigratedAccount_ThrowsUnauthorizedException()
+    {
+        var userRepo = new Mock<IUserRepository>();
+        var lockedUser = new User("legacy-admin@flowforge.local", "!LOCKED_MIGRATED_ACCOUNT!", UserRole.Admin);
+        userRepo.Setup(r => r.GetByEmailAsync("legacy-admin@flowforge.local")).ReturnsAsync(lockedUser);
+
+        var sut = new AuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
+
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            sut.LoginAsync(new LoginDto { Email = "legacy-admin@flowforge.local", Password = "any-password" }));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
