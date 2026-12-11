@@ -41,6 +41,7 @@ public class ExecutionRepository : IExecutionRepository
     public Task<WorkflowExecution?> GetExecutionByIdAsync(int id)
     {
         return _dbContext.WorkflowExecutions
+            .Include(e => e.Workflow)
             .Include(e => e.StepExecutionLogs.OrderBy(l => l.StartedAt))
                 .ThenInclude(l => l.Step)
             .SingleOrDefaultAsync(e => e.Id == id);

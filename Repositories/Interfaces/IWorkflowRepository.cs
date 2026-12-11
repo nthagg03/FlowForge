@@ -10,6 +10,7 @@ public interface IWorkflowRepository
     Task<bool> WorkflowExistsAsync(int id);
     Task<Workflow?> GetWorkflowWithStepsAsync(int id);
     Task<List<Workflow>> GetAllWorkflowsAsync();
+    Task<List<Workflow>> GetWorkflowsByUserIdAsync(int userId);
     Task<Workflow?> UpdateWorkflowAsync(int id, string name, WorkflowStatus status);
     Task<bool> DeleteWorkflowAsync(int id);
 }

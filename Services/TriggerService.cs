@@ -3,6 +3,7 @@ using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
+using FlowForge.Services.Auth;
 using FlowForge.Services.Automation;
 using FlowForge.Services.Interfaces;
 
@@ -13,33 +14,36 @@ public class TriggerService : ITriggerService
     private readonly IWorkflowRepository _workflowRepository;
     private readonly ITriggerRepository _triggerRepository;
     private readonly IScheduleSyncService _scheduleSyncService;
+    private readonly ICurrentUserService _currentUserService;
 
     public TriggerService(
         IWorkflowRepository workflowRepository,
         ITriggerRepository triggerRepository,
-        IScheduleSyncService scheduleSyncService)
+        IScheduleSyncService scheduleSyncService,
+        ICurrentUserService currentUserService)
     {
         _workflowRepository = workflowRepository;
         _triggerRepository = triggerRepository;
         _scheduleSyncService = scheduleSyncService;
+        _currentUserService = currentUserService;
     }
 
     public async Task<List<Trigger>> GetTriggersByWorkflowIdAsync(int workflowId)
     {
-        await EnsureWorkflowExistsAsync(workflowId);
+        await GetAccessibleWorkflowOrThrowAsync(workflowId);
         return await _triggerRepository.GetTriggersByWorkflowIdAsync(workflowId);
     }
 
     public async Task<Trigger?> GetTriggerByIdAsync(int workflowId, int id)
     {
-        await EnsureWorkflowExistsAsync(workflowId);
+        await GetAccessibleWorkflowOrThrowAsync(workflowId);
         return await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
     }
 
     public async Task<Trigger> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto)
     {
         ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
-        var workflow = await GetWorkflowOrThrowAsync(workflowId);
+        var workflow = await GetAccessibleWorkflowOrThrowAsync(workflowId);
 
         var trigger = new Trigger(workflowId, triggerDto.ConfigJson, triggerDto.TriggerType);
         var created = await _triggerRepository.CreateTriggerAsync(trigger);
@@ -51,7 +55,7 @@ public class TriggerService : ITriggerService
     public async Task<Trigger?> UpdateTriggerAsync(int workflowId, int id, UpdateTriggerDto triggerDto)
     {
         ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
-        var workflow = await GetWorkflowOrThrowAsync(workflowId);
+        var workflow = await GetAccessibleWorkflowOrThrowAsync(workflowId);
 
         var trigger = await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
         if (trigger is null)
@@ -70,7 +74,7 @@ public class TriggerService : ITriggerService
 
     public async Task<bool> DeleteTriggerAsync(int workflowId, int id)
     {
-        await EnsureWorkflowExistsAsync(workflowId);
+        await GetAccessibleWorkflowOrThrowAsync(workflowId);
         var trigger = await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
         if (trigger is null)
         {
@@ -86,18 +90,17 @@ public class TriggerService : ITriggerService
         return deleted;
     }
 
-    private async Task EnsureWorkflowExistsAsync(int workflowId)
+    private async Task<Workflow> GetAccessibleWorkflowOrThrowAsync(int workflowId)
     {
-        if (!await _workflowRepository.WorkflowExistsAsync(workflowId))
-        {
-            throw new NotFoundException($"Workflow {workflowId} not found.");
-        }
-    }
-
-    private async Task<Workflow> GetWorkflowOrThrowAsync(int workflowId)
-    {
-        return await _workflowRepository.GetWorkflowByIdAsync(workflowId)
+        var workflow = await _workflowRepository.GetWorkflowByIdAsync(workflowId)
             ?? throw new NotFoundException($"Workflow {workflowId} not found.");
+
+        if (!_currentUserService.IsAdmin && workflow.UserId != _currentUserService.UserId)
+        {
+            throw new ForbiddenException("You do not have permission to access this workflow.");
+        }
+
+        return workflow;
     }
 
     private static void ValidateTrigger(TriggerType triggerType, string configJson)

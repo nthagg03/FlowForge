@@ -3,6 +3,7 @@ using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
+using FlowForge.Services.Auth;
 using FlowForge.Services.Interfaces;
 
 namespace FlowForge.Services;
@@ -11,29 +12,34 @@ public class StepService : IStepService
 {
     private readonly IWorkflowRepository _workflowRepository;
     private readonly IStepRepository _stepRepository;
+    private readonly ICurrentUserService _currentUserService;
 
-    public StepService(IWorkflowRepository workflowRepository, IStepRepository stepRepository)
+    public StepService(
+        IWorkflowRepository workflowRepository,
+        IStepRepository stepRepository,
+        ICurrentUserService currentUserService)
     {
         _workflowRepository = workflowRepository;
         _stepRepository = stepRepository;
+        _currentUserService = currentUserService;
     }
 
     public async Task<List<Step>> GetStepsByWorkflowIdAsync(int workflowId)
     {
-        await EnsureWorkflowExistsAsync(workflowId);
+        await EnsureWorkflowAccessAsync(workflowId);
         return await _stepRepository.GetStepsByWorkflowIdAsync(workflowId);
     }
 
     public async Task<Step?> GetStepByIdAsync(int workflowId, int id)
     {
-        await EnsureWorkflowExistsAsync(workflowId);
+        await EnsureWorkflowAccessAsync(workflowId);
         return await _stepRepository.GetStepByIdAsync(workflowId, id);
     }
 
     public async Task<Step> CreateStepAsync(int workflowId, CreateStepDto stepDto)
     {
         ValidateStep(stepDto.Order, stepDto.ActionType, stepDto.ConfigJson);
-        await EnsureWorkflowExistsAsync(workflowId);
+        await EnsureWorkflowAccessAsync(workflowId);
 
         if (await _stepRepository.IsOrderInUseAsync(workflowId, stepDto.Order))
         {
@@ -47,7 +53,7 @@ public class StepService : IStepService
     public async Task<Step?> UpdateStepAsync(int workflowId, int id, UpdateStepDto stepDto)
     {
         ValidateStep(stepDto.Order, stepDto.ActionType, stepDto.ConfigJson);
-        await EnsureWorkflowExistsAsync(workflowId);
+        await EnsureWorkflowAccessAsync(workflowId);
 
         var step = await _stepRepository.GetStepByIdAsync(workflowId, id);
         if (step is null)
@@ -69,7 +75,7 @@ public class StepService : IStepService
 
     public async Task<bool> DeleteStepAsync(int workflowId, int id)
     {
-        await EnsureWorkflowExistsAsync(workflowId);
+        await EnsureWorkflowAccessAsync(workflowId);
         var step = await _stepRepository.GetStepByIdAsync(workflowId, id);
         if (step is null)
         {
@@ -84,11 +90,14 @@ public class StepService : IStepService
         return await _stepRepository.DeleteStepAsync(step);
     }
 
-    private async Task EnsureWorkflowExistsAsync(int workflowId)
+    private async Task EnsureWorkflowAccessAsync(int workflowId)
     {
-        if (!await _workflowRepository.WorkflowExistsAsync(workflowId))
+        var workflow = await _workflowRepository.GetWorkflowByIdAsync(workflowId)
+            ?? throw new NotFoundException($"Workflow {workflowId} not found.");
+
+        if (!_currentUserService.IsAdmin && workflow.UserId != _currentUserService.UserId)
         {
-            throw new NotFoundException($"Workflow {workflowId} not found.");
+            throw new ForbiddenException("You do not have permission to access this workflow.");
         }
     }
 

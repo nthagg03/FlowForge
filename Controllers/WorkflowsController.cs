@@ -1,12 +1,15 @@
+using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace FlowForge.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/workflows")]
 public class WorkflowsController : ControllerBase
@@ -68,6 +71,12 @@ public class WorkflowsController : ControllerBase
     [HttpPost("{id:int}/run")]
     public async Task<ActionResult<ExecutionResponseDto>> RunWorkflow(int id)
     {
+        var workflow = await _workflowService.GetWorkflowByIdAsync(id);
+        if (workflow is null)
+        {
+            throw new NotFoundException($"Workflow {id} not found.");
+        }
+
         var execution = await _workflowExecutor.ExecuteAsync(id, TriggerType.Manual);
         return Ok(ToExecutionDto(execution));
     }
@@ -79,7 +88,8 @@ public class WorkflowsController : ControllerBase
             Id = workflow.Id,
             Name = workflow.Name,
             Status = workflow.Status,
-            CreatedBy = workflow.CreatedBy,
+            UserId = workflow.UserId,
+            OwnerEmail = workflow.User?.Email,
             CreatedAt = workflow.CreatedAt
         };
     }

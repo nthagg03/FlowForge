@@ -1,10 +1,12 @@
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace FlowForge.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/workflows/{workflowId:int}/steps")]
 public class StepsController : ControllerBase

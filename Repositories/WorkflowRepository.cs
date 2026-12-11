@@ -17,7 +17,9 @@ public class WorkflowRepository : IWorkflowRepository
 
     public async Task<Workflow?> GetWorkflowByIdAsync(int id)
     {
-        return await _dbContext.Workflows.FindAsync(id);
+        return await _dbContext.Workflows
+            .Include(w => w.User)
+            .SingleOrDefaultAsync(w => w.Id == id);
     }
 
     public Task<bool> WorkflowExistsAsync(int id) =>
@@ -26,25 +28,39 @@ public class WorkflowRepository : IWorkflowRepository
     public Task<Workflow?> GetWorkflowWithStepsAsync(int id)
     {
         return _dbContext.Workflows
+            .Include(w => w.User)
             .Include(w => w.Steps.OrderBy(s => s.Order))
             .SingleOrDefaultAsync(w => w.Id == id);
     }
 
     public async Task<List<Workflow>> GetAllWorkflowsAsync()
     {
-        return await _dbContext.Workflows.ToListAsync();
+        return await _dbContext.Workflows
+            .Include(w => w.User)
+            .ToListAsync();
+    }
+
+    public async Task<List<Workflow>> GetWorkflowsByUserIdAsync(int userId)
+    {
+        return await _dbContext.Workflows
+            .Include(w => w.User)
+            .Where(w => w.UserId == userId)
+            .ToListAsync();
     }
 
     public async Task<Workflow> CreateWorkflowAsync(Workflow workflow)
     {
         _dbContext.Workflows.Add(workflow);
         await _dbContext.SaveChangesAsync();
+        await _dbContext.Entry(workflow).Reference(w => w.User).LoadAsync();
         return workflow;
     }
 
     public async Task<Workflow?> UpdateWorkflowAsync(int id, string name, WorkflowStatus status)
     {
-        var existingWorkflow = await _dbContext.Workflows.FindAsync(id);
+        var existingWorkflow = await _dbContext.Workflows
+            .Include(w => w.User)
+            .SingleOrDefaultAsync(w => w.Id == id);
         if (existingWorkflow == null)
         {
             return null;
