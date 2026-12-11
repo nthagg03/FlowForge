@@ -1,9 +1,11 @@
 using FlowForge.Models.DTOs;
 using FlowForge.Services.Automation;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace FlowForge.Controllers;
 
+[AllowAnonymous]
 [ApiController]
 [Route("api/webhooks")]
 public class WebhooksController : ControllerBase

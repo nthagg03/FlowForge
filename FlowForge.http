@@ -1093,3 +1093,119 @@ Accept: application/json
 # Cleanup: deleting the workflow removes its Hangfire recurring job as well.
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}
 Accept: application/json
+
+###############################################################################
+# 5. PHASE 5 - AUTHENTICATION (JWT + BCRYPT) & OWNERSHIP AUTHORIZATION
+# Note: All /api/workflows, /api/steps, /api/triggers, /api/executions endpoints
+# now require "Authorization: Bearer <token>".
+# Public endpoints: POST /api/auth/register, POST /api/auth/login, POST /api/webhooks/{triggerId}
+###############################################################################
+
+# =============================================================================
+# 5.1 Unauthenticated request -> Expected: 401 Unauthorized
+# =============================================================================
+
+GET {{FlowForge_HostAddress}}/api/workflows
+Accept: application/json
+
+###
+# =============================================================================
+# 5.2 Register User A (Role = User) -> Expected: 201 Created + accessToken
+# =============================================================================
+
+# @name registerUserA
+POST {{FlowForge_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "password": "Password@123"
+}
+
+###
+@tokenA = {{registerUserA.response.body.$.accessToken}}
+
+###
+# =============================================================================
+# 5.3 Register User B (Role = User) -> Expected: 201 Created + accessToken
+# =============================================================================
+
+# @name registerUserB
+POST {{FlowForge_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "password": "Password@123"
+}
+
+###
+@tokenB = {{registerUserB.response.body.$.accessToken}}
+
+###
+# =============================================================================
+# 5.4 Login as Seeded Admin (configured via user-secrets SeedAdmin:Email/Password)
+# =============================================================================
+
+# @name loginAdmin
+POST {{FlowForge_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@flowforge.local",
+  "password": "Admin@123456"
+}
+
+###
+@tokenAdmin = {{loginAdmin.response.body.$.accessToken}}
+
+###
+# =============================================================================
+# 5.5 Inspect Current User Claims (/api/auth/me)
+# =============================================================================
+
+GET {{FlowForge_HostAddress}}/api/auth/me
+Authorization: Bearer {{tokenA}}
+
+###
+# =============================================================================
+# 5.6 User A creates a workflow (no createdBy field; owner comes from JWT)
+# =============================================================================
+
+# @name createAliceWorkflow
+POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{tokenA}}
+Content-Type: application/json
+
+{
+  "name": "Alice Private Workflow"
+}
+
+###
+@aliceWorkflowId = {{createAliceWorkflow.response.body.$.id}}
+
+###
+# =============================================================================
+# 5.7 Ownership Isolation: User B cannot access User A's workflow -> 403 Forbidden
+# =============================================================================
+
+GET {{FlowForge_HostAddress}}/api/workflows/{{aliceWorkflowId}}
+Authorization: Bearer {{tokenB}}
+
+###
+# User B listing workflows only sees their own (does not include Alice's)
+GET {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{tokenB}}
+
+###
+# =============================================================================
+# 5.8 Admin Access: Admin can view all workflows including Alice's -> 200 OK
+# =============================================================================
+
+GET {{FlowForge_HostAddress}}/api/workflows/{{aliceWorkflowId}}
+Authorization: Bearer {{tokenAdmin}}
+
+###
+# Cleanup Alice's test workflow
+DELETE {{FlowForge_HostAddress}}/api/workflows/{{aliceWorkflowId}}
+Authorization: Bearer {{tokenA}}

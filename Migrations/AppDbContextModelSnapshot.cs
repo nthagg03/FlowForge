@@ -120,6 +120,38 @@ namespace FlowForge.Migrations
                     b.ToTable("Triggers");
                 });
 
+            modelBuilder.Entity("FlowForge.Models.Entities.User", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<int>("Role")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Email")
+                        .IsUnique();
+
+                    b.ToTable("Users");
+                });
+
             modelBuilder.Entity("FlowForge.Models.Entities.Workflow", b =>
                 {
                     b.Property<int>("Id")
@@ -131,11 +163,6 @@ namespace FlowForge.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
-                    b.Property<string>("CreatedBy")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("nvarchar(256)");
-
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -144,7 +171,12 @@ namespace FlowForge.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId");
 
                     b.ToTable("Workflows");
                 });
@@ -220,6 +252,17 @@ namespace FlowForge.Migrations
                     b.Navigation("Workflow");
                 });
 
+            modelBuilder.Entity("FlowForge.Models.Entities.Workflow", b =>
+                {
+                    b.HasOne("FlowForge.Models.Entities.User", "User")
+                        .WithMany("Workflows")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("FlowForge.Models.Entities.WorkflowExecution", b =>
                 {
                     b.HasOne("FlowForge.Models.Entities.Workflow", "Workflow")
@@ -234,6 +277,11 @@ namespace FlowForge.Migrations
             modelBuilder.Entity("FlowForge.Models.Entities.Step", b =>
                 {
                     b.Navigation("StepExecutionLogs");
+                });
+
+            modelBuilder.Entity("FlowForge.Models.Entities.User", b =>
+                {
+                    b.Navigation("Workflows");
                 });
 
             modelBuilder.Entity("FlowForge.Models.Entities.Workflow", b =>

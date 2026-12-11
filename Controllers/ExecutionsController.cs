@@ -1,11 +1,14 @@
 using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Repositories.Interfaces;
+using FlowForge.Services.Auth;
 using FlowForge.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace FlowForge.Controllers;
 
+[Authorize]
 [ApiController]
 public class ExecutionsController : ControllerBase
 {
@@ -13,13 +16,16 @@ public class ExecutionsController : ControllerBase
 
     private readonly IExecutionRepository _executionRepository;
     private readonly IWorkflowService _workflowService;
+    private readonly ICurrentUserService _currentUserService;
 
     public ExecutionsController(
         IExecutionRepository executionRepository,
-        IWorkflowService workflowService)
+        IWorkflowService workflowService,
+        ICurrentUserService currentUserService)
     {
         _executionRepository = executionRepository;
         _workflowService = workflowService;
+        _currentUserService = currentUserService;
     }
 
     /// <summary>
@@ -68,6 +74,11 @@ public class ExecutionsController : ControllerBase
         if (execution is null)
         {
             throw new NotFoundException($"Execution {id} not found.");
+        }
+
+        if (!_currentUserService.IsAdmin && execution.Workflow.UserId != _currentUserService.UserId)
+        {
+            throw new ForbiddenException("You do not have permission to access this execution.");
         }
 
         var dto = new ExecutionDetailDto
