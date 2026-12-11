@@ -8,6 +8,7 @@ public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) {}
 
+    public DbSet<User> Users { get; set; }
     public DbSet<Workflow> Workflows {get; set;}
     public DbSet<Trigger> Triggers {get; set;}
     public DbSet<Step> Steps {get; set;}
@@ -18,6 +19,24 @@ public class AppDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        modelBuilder.Entity<User>()
+            .HasIndex(user => user.Email)
+            .IsUnique();
+
+        modelBuilder.Entity<User>()
+            .Property(user => user.Email)
+            .HasMaxLength(256);
+
+        modelBuilder.Entity<User>()
+            .Property(user => user.PasswordHash)
+            .HasMaxLength(256);
+
+        modelBuilder.Entity<User>()
+            .HasMany(user => user.Workflows)
+            .WithOne(workflow => workflow.User)
+            .HasForeignKey(workflow => workflow.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         modelBuilder.Entity<Workflow>()
             .HasMany(workflow => workflow.Steps)
             .WithOne(step => step.Workflow)
@@ -27,10 +46,6 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Workflow>()
             .Property(workflow => workflow.Name)
             .HasMaxLength(200);
-
-        modelBuilder.Entity<Workflow>()
-            .Property(workflow => workflow.CreatedBy)
-            .HasMaxLength(256);
 
         modelBuilder.Entity<Workflow>()
             .HasMany(workflow => workflow.Triggers)
