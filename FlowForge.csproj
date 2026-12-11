@@ -9,6 +9,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="FlowForge.Tests\**" />
+    <Content Remove="FlowForge.Tests\**" />
+    <EmbeddedResource Remove="FlowForge.Tests\**" />
+    <None Remove="FlowForge.Tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
     <PackageReference Include="Hangfire.AspNetCore" Version="1.8.25" />
     <PackageReference Include="Hangfire.SqlServer" Version="1.8.25" />
