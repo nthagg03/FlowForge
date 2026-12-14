@@ -1,3 +1,4 @@
+using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 using FlowForge.Models.Enums;
@@ -92,8 +93,13 @@ public static class ConfigurationJsonValidator
                 return true;
 
             case ActionType.SendEmail:
-                return RequireString(config, "to", out errorMessage) &&
-                    RequireString(config, "subject", out errorMessage) &&
+                if (!RequireString(config, "to", out var to, out errorMessage) || !MailAddress.TryCreate(to, out _))
+                {
+                    errorMessage = "ConfigJson must contain a valid email address in to for SendEmail.";
+                    return false;
+                }
+
+                return RequireString(config, "subject", out errorMessage) &&
                     RequireString(config, "body", out errorMessage);
 
             default:

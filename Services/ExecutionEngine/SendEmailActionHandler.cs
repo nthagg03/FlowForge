@@ -1,25 +1,36 @@
+using System.Net.Sockets;
 using System.Text.Json;
 using FlowForge.Models.Enums;
-using Microsoft.Extensions.Logging;
+using MailKit.Net.Smtp;
+using MailKit.Security;
+using Microsoft.Extensions.Options;
+using MimeKit;
 
 namespace FlowForge.Services.ExecutionEngine;
 
 public class SendEmailActionHandler : IActionHandler
 {
+    private readonly IEmailSender _emailSender;
+    private readonly SmtpOptions _smtpOptions;
     private readonly ILogger<SendEmailActionHandler> _logger;
 
-    public SendEmailActionHandler(ILogger<SendEmailActionHandler> logger)
+    public SendEmailActionHandler(
+        IEmailSender emailSender,
+        IOptions<SmtpOptions> smtpOptions,
+        ILogger<SendEmailActionHandler> logger)
     {
+        _emailSender = emailSender;
+        _smtpOptions = smtpOptions.Value;
         _logger = logger;
     }
 
     public ActionType ActionType => ActionType.SendEmail;
 
-    public Task<ActionExecutionResult> ExecuteAsync(string configJson, CancellationToken cancellationToken = default)
+    public async Task<ActionExecutionResult> ExecuteAsync(string configJson, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(configJson))
         {
-            return Task.FromResult(ActionExecutionResult.Failed("ConfigJson cannot be empty.", isRetryable: false));
+            return ActionExecutionResult.Failed("ConfigJson cannot be empty.", isRetryable: false);
         }
 
         SendEmailConfig? config;
@@ -27,33 +38,76 @@ public class SendEmailActionHandler : IActionHandler
         {
             config = JsonSerializer.Deserialize<SendEmailConfig>(configJson, ActionJsonSerializerOptions.Default);
         }
-        catch (JsonException ex)
+        catch (JsonException)
         {
-            return Task.FromResult(ActionExecutionResult.Failed($"Invalid configuration JSON: {ex.Message}", isRetryable: false));
+            return ActionExecutionResult.Failed("Invalid configuration JSON.", isRetryable: false);
         }
 
         if (config is null)
         {
-            return Task.FromResult(ActionExecutionResult.Failed("Configuration is missing.", isRetryable: false));
+            return ActionExecutionResult.Failed("Configuration is missing.", isRetryable: false);
         }
 
-        if (string.IsNullOrWhiteSpace(config.To))
+        if (string.IsNullOrWhiteSpace(config.To) || !MailboxAddress.TryParse(config.To, out _))
         {
-            return Task.FromResult(ActionExecutionResult.Failed("To is required.", isRetryable: false));
+            return ActionExecutionResult.Failed("A valid recipient email address (To) is required.", isRetryable: false);
         }
 
         if (string.IsNullOrWhiteSpace(config.Subject))
         {
-            return Task.FromResult(ActionExecutionResult.Failed("Subject is required.", isRetryable: false));
+            return ActionExecutionResult.Failed("Subject is required.", isRetryable: false);
         }
 
         if (string.IsNullOrWhiteSpace(config.Body))
         {
-            return Task.FromResult(ActionExecutionResult.Failed("Body is required.", isRetryable: false));
+            return ActionExecutionResult.Failed("Body is required.", isRetryable: false);
         }
 
-        _logger.LogInformation("would send to {To} with subject '{Subject}'", config.To, config.Subject);
+        if (string.IsNullOrWhiteSpace(_smtpOptions.Host) ||
+            string.IsNullOrWhiteSpace(_smtpOptions.From) ||
+            !MailboxAddress.TryParse(_smtpOptions.From, out _))
+        {
+            return ActionExecutionResult.Failed(
+                "SMTP is not configured (set Smtp:Host and Smtp:From).",
+                isRetryable: false);
+        }
 
-        return Task.FromResult(ActionExecutionResult.Succeeded($"Email would be sent to {config.To}"));
+        var timeoutSeconds = Math.Clamp(_smtpOptions.TimeoutSeconds, 1, 60);
+        using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        requestCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+
+        try
+        {
+            await _emailSender.SendAsync(config.To, config.Subject, config.Body, requestCts.Token);
+            _logger.LogInformation("Email sent via SMTP to {To} with subject '{Subject}'", config.To, config.Subject);
+            return ActionExecutionResult.Succeeded($"Email sent to {config.To}");
+        }
+        catch (OperationCanceledException)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            _logger.LogWarning("SMTP send to {To} timed out", config.To);
+            return ActionExecutionResult.Failed("SMTP request timed out.", isRetryable: true);
+        }
+        catch (AuthenticationException)
+        {
+            _logger.LogError("SMTP authentication failed for host {Host}", _smtpOptions.Host);
+            return ActionExecutionResult.Failed("SMTP authentication failed.", isRetryable: false);
+        }
+        catch (SmtpCommandException ex)
+        {
+            var statusCode = (int)ex.StatusCode;
+            var isRetryable = statusCode is >= 400 and < 500;
+            _logger.LogWarning("SMTP command failed with status {StatusCode}", statusCode);
+            return ActionExecutionResult.Failed($"SMTP server rejected email (status {statusCode}).", isRetryable);
+        }
+        catch (Exception ex) when (ex is SmtpProtocolException or IOException or SocketException)
+        {
+            _logger.LogWarning("SMTP delivery failed due to a transient network/protocol error");
+            return ActionExecutionResult.Failed("SMTP delivery failed due to a network error.", isRetryable: true);
+        }
     }
 }
