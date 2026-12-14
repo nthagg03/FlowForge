@@ -36,7 +36,9 @@ public class AuthService : IAuthService
         var normalizedEmail = NormalizeEmail(dto.Email);
         var user = await _userRepository.GetByEmailAsync(normalizedEmail);
 
-        if (user is null || !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
+        if (user is null ||
+            !user.PasswordHash.StartsWith("$2", StringComparison.Ordinal) ||
+            !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
         {
             throw new UnauthorizedException("Invalid email or password.");
         }

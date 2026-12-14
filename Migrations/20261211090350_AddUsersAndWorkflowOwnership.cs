@@ -11,20 +11,6 @@ namespace FlowForge.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // Clear existing local dev workflows before adding non-null UserId foreign key.
-            migrationBuilder.Sql("DELETE FROM Workflows;");
-
-            migrationBuilder.DropColumn(
-                name: "CreatedBy",
-                table: "Workflows");
-
-            migrationBuilder.AddColumn<int>(
-                name: "UserId",
-                table: "Workflows",
-                type: "int",
-                nullable: false,
-                defaultValue: 0);
-
             migrationBuilder.CreateTable(
                 name: "Users",
                 columns: table => new
@@ -42,15 +28,51 @@ namespace FlowForge.Migrations
                 });
 
             migrationBuilder.CreateIndex(
-                name: "IX_Workflows_UserId",
-                table: "Workflows",
-                column: "UserId");
-
-            migrationBuilder.CreateIndex(
                 name: "IX_Users_Email",
                 table: "Users",
                 column: "Email",
                 unique: true);
+
+            migrationBuilder.AddColumn<int>(
+                name: "UserId",
+                table: "Workflows",
+                type: "int",
+                nullable: true);
+
+            // Preserve existing workflows by assigning them to a locked legacy Admin account.
+            // Use sp_executesql so SQL Server defers resolving the newly added UserId column within the same batch.
+            migrationBuilder.Sql("""
+                IF EXISTS (SELECT 1 FROM [Workflows])
+                BEGIN
+                    DECLARE @LegacyAdminId INT;
+                    INSERT INTO [Users] ([Email], [PasswordHash], [Role], [CreatedAt])
+                    VALUES (N'legacy-admin@flowforge.local', N'!LOCKED_MIGRATED_ACCOUNT!', 1, SYSUTCDATETIME());
+                    SET @LegacyAdminId = SCOPE_IDENTITY();
+
+                    EXEC sp_executesql
+                        N'UPDATE [Workflows] SET [UserId] = @OwnerId WHERE [UserId] IS NULL;',
+                        N'@OwnerId INT',
+                        @OwnerId = @LegacyAdminId;
+                END
+                """);
+
+            migrationBuilder.AlterColumn<int>(
+                name: "UserId",
+                table: "Workflows",
+                type: "int",
+                nullable: false,
+                oldClrType: typeof(int),
+                oldType: "int",
+                oldNullable: true);
+
+            migrationBuilder.DropColumn(
+                name: "CreatedBy",
+                table: "Workflows");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Workflows_UserId",
+                table: "Workflows",
+                column: "UserId");
 
             migrationBuilder.AddForeignKey(
                 name: "FK_Workflows_Users_UserId",
@@ -64,12 +86,26 @@ namespace FlowForge.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<string>(
+                name: "CreatedBy",
+                table: "Workflows",
+                type: "nvarchar(256)",
+                maxLength: 256,
+                nullable: false,
+                defaultValue: "");
+
+            migrationBuilder.Sql("""
+                EXEC(N'
+                    UPDATE w
+                    SET w.[CreatedBy] = u.[Email]
+                    FROM [Workflows] AS w
+                    INNER JOIN [Users] AS u ON w.[UserId] = u.[Id];
+                ');
+                """);
+
             migrationBuilder.DropForeignKey(
                 name: "FK_Workflows_Users_UserId",
                 table: "Workflows");
-
-            migrationBuilder.DropTable(
-                name: "Users");
 
             migrationBuilder.DropIndex(
                 name: "IX_Workflows_UserId",
@@ -79,13 +115,8 @@ namespace FlowForge.Migrations
                 name: "UserId",
                 table: "Workflows");
 
-            migrationBuilder.AddColumn<string>(
-                name: "CreatedBy",
-                table: "Workflows",
-                type: "nvarchar(256)",
-                maxLength: 256,
-                nullable: false,
-                defaultValue: "");
+            migrationBuilder.DropTable(
+                name: "Users");
         }
     }
 }
