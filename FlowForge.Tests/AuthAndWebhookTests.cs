@@ -141,6 +141,32 @@ public class AuthAndWebhookTests
             It.IsAny<EnqueuedState>()), Times.Once);
     }
 
+    [Fact]
+    public async Task WebhookService_TriggerAsync_HashedSecretAndActiveWorkflow_EnqueuesHangfireJob()
+    {
+        var hashedConfig = $"{{\"secretHash\":\"{BCrypt.Net.BCrypt.HashPassword("hashed-secret")}\"}}";
+        var workflow = new Workflow("Webhook Flow", userId: 1)
+        {
+            Id = 10,
+            Status = WorkflowStatus.Active,
+            Steps = [new Step(10, 0, "{\"message\":\"ok\"}", ActionType.WriteLog) { Id = 1 }]
+        };
+        var trigger = new Trigger(10, hashedConfig, TriggerType.Webhook) { Id = 2, Workflow = workflow };
+
+        var triggerRepo = new Mock<ITriggerRepository>();
+        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(2)).ReturnsAsync(trigger);
+
+        var jobClient = new Mock<IBackgroundJobClient>();
+        jobClient.Setup(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-99");
+
+        var sut = new WebhookService(triggerRepo.Object, jobClient.Object, NullLogger<WebhookService>.Instance);
+
+        var response = await sut.TriggerAsync(2, "hashed-secret");
+
+        Assert.Equal("job-99", response.JobId);
+        Assert.Equal("Enqueued", response.Status);
+    }
+
     private static Trigger CreateWebhookTrigger(WorkflowStatus status)
     {
         var workflow = new Workflow("Webhook Flow", userId: 1)

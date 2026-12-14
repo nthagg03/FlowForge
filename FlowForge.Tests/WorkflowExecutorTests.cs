@@ -1,8 +1,10 @@
+using System.Security.Cryptography;
 using FlowForge.Exceptions;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.ExecutionEngine;
+using FlowForge.Services.Security;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -13,10 +15,15 @@ public class WorkflowExecutorTests
     private readonly Mock<IWorkflowRepository> _workflowRepo = new();
     private readonly Mock<IExecutionRepository> _executionRepo = new();
     private readonly Mock<IActionHandlerResolver> _handlerResolver = new();
+    private readonly Mock<IConfigProtectionService> _configProtection = new();
     private readonly List<StepExecutionLog> _createdLogs = [];
 
     private WorkflowExecutor CreateSut()
     {
+        _configProtection
+            .Setup(p => p.Unprotect(It.IsAny<string>()))
+            .Returns((string s) => s);
+
         _executionRepo
             .Setup(r => r.CreateExecutionAsync(It.IsAny<WorkflowExecution>()))
             .ReturnsAsync((WorkflowExecution e) => { e.Id = 100; return e; });
@@ -38,6 +45,7 @@ public class WorkflowExecutorTests
             _workflowRepo.Object,
             _executionRepo.Object,
             _handlerResolver.Object,
+            _configProtection.Object,
             NullLogger<WorkflowExecutor>.Instance,
             TimeProvider.System);
     }
