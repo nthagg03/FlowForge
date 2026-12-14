@@ -1,7 +1,9 @@
+using System.Security.Cryptography;
 using FlowForge.Exceptions;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
+using FlowForge.Services.Security;
 
 namespace FlowForge.Services.ExecutionEngine;
 
@@ -19,6 +21,7 @@ public class WorkflowExecutor : IWorkflowExecutor
     private readonly IWorkflowRepository _workflowRepository;
     private readonly IExecutionRepository _executionRepository;
     private readonly IActionHandlerResolver _handlerResolver;
+    private readonly IConfigProtectionService _configProtection;
     private readonly ILogger<WorkflowExecutor> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -26,12 +29,14 @@ public class WorkflowExecutor : IWorkflowExecutor
         IWorkflowRepository workflowRepository,
         IExecutionRepository executionRepository,
         IActionHandlerResolver handlerResolver,
+        IConfigProtectionService configProtection,
         ILogger<WorkflowExecutor> logger,
         TimeProvider timeProvider)
     {
         _workflowRepository = workflowRepository;
         _executionRepository = executionRepository;
         _handlerResolver = handlerResolver;
+        _configProtection = configProtection;
         _logger = logger;
         _timeProvider = timeProvider;
     }
@@ -125,7 +130,18 @@ public class WorkflowExecutor : IWorkflowExecutor
                     break;
                 }
 
-                lastResult = await handler.ExecuteAsync(step.ConfigJson, ct);
+                string decryptedConfig;
+                try
+                {
+                    decryptedConfig = _configProtection.Unprotect(step.ConfigJson);
+                }
+                catch (CryptographicException)
+                {
+                    lastResult = ActionExecutionResult.Failed("Step configuration could not be decrypted.", isRetryable: false);
+                    break;
+                }
+
+                lastResult = await handler.ExecuteAsync(decryptedConfig, ct);
             }
             catch (OperationCanceledException)
             {

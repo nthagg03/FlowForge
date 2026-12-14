@@ -5,23 +5,29 @@ using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Auth;
 using FlowForge.Services.Interfaces;
+using FlowForge.Services.Security;
 
 namespace FlowForge.Services;
 
 public class StepService : IStepService
 {
+    private const int MaxStoredConfigLength = 8000;
+
     private readonly IWorkflowRepository _workflowRepository;
     private readonly IStepRepository _stepRepository;
     private readonly ICurrentUserService _currentUserService;
+    private readonly IConfigProtectionService _configProtection;
 
     public StepService(
         IWorkflowRepository workflowRepository,
         IStepRepository stepRepository,
-        ICurrentUserService currentUserService)
+        ICurrentUserService currentUserService,
+        IConfigProtectionService configProtection)
     {
         _workflowRepository = workflowRepository;
         _stepRepository = stepRepository;
         _currentUserService = currentUserService;
+        _configProtection = configProtection;
     }
 
     public async Task<List<Step>> GetStepsByWorkflowIdAsync(int workflowId)
@@ -46,7 +52,8 @@ public class StepService : IStepService
             throw new StepOrderConflictException();
         }
 
-        var step = new Step(workflowId, stepDto.Order, stepDto.ConfigJson, stepDto.ActionType);
+        var protectedConfig = ProtectConfigOrThrow(stepDto.ConfigJson);
+        var step = new Step(workflowId, stepDto.Order, protectedConfig, stepDto.ActionType);
         return await _stepRepository.CreateStepAsync(step);
     }
 
@@ -68,7 +75,7 @@ public class StepService : IStepService
 
         step.Order = stepDto.Order;
         step.ActionType = stepDto.ActionType;
-        step.ConfigJson = stepDto.ConfigJson;
+        step.ConfigJson = ProtectConfigOrThrow(stepDto.ConfigJson);
 
         return await _stepRepository.UpdateStepAsync(step);
     }
@@ -99,6 +106,17 @@ public class StepService : IStepService
         {
             throw new ForbiddenException("You do not have permission to access this workflow.");
         }
+    }
+
+    private string ProtectConfigOrThrow(string configJson)
+    {
+        var protectedConfig = _configProtection.Protect(configJson);
+        if (protectedConfig.Length > MaxStoredConfigLength)
+        {
+            throw new BadRequestException("ConfigJson exceeds maximum allowed size after encryption.");
+        }
+
+        return protectedConfig;
     }
 
     private static void ValidateStep(int order, ActionType actionType, string configJson)

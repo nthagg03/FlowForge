@@ -1,6 +1,7 @@
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Services.Interfaces;
+using FlowForge.Services.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,10 +13,12 @@ namespace FlowForge.Controllers;
 public class TriggersController : ControllerBase
 {
     private readonly ITriggerService _triggerService;
+    private readonly IConfigProtectionService _configProtection;
 
-    public TriggersController(ITriggerService triggerService)
+    public TriggersController(ITriggerService triggerService, IConfigProtectionService configProtection)
     {
         _triggerService = triggerService;
+        _configProtection = configProtection;
     }
 
     [HttpPost]
@@ -52,14 +55,14 @@ public class TriggersController : ControllerBase
         return await _triggerService.DeleteTriggerAsync(workflowId, id) ? NoContent() : NotFound();
     }
 
-    private static TriggerResponseDto ToResponseDto(Trigger trigger)
+    private TriggerResponseDto ToResponseDto(Trigger trigger)
     {
         return new TriggerResponseDto
         {
             Id = trigger.Id,
             WorkflowId = trigger.WorkflowId,
             TriggerType = trigger.TriggerType,
-            ConfigJson = trigger.ConfigJson
+            ConfigJson = _configProtection.RedactTriggerConfig(trigger.TriggerType, trigger.ConfigJson)
         };
     }
 }
