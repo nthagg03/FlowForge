@@ -29,6 +29,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `IAuthService` / `AuthService`: User registration (`BCrypt.Net-Next` password hashing, always `UserRole.User`) and login.
   - `IJwtTokenService` / `JwtTokenService`: Generates HMAC-SHA256 JWT Bearer access tokens (`sub`, `email`, `role`).
   - `ICurrentUserService` / `CurrentUserService`: Resolves authenticated `UserId`, `Email`, and `IsAdmin` from JWT claims.
+- **Services/Security**: Configuration protection at rest (`IConfigProtectionService` / `ConfigProtectionService`) encrypting `Step.ConfigJson` via ASP.NET Core Data Protection, BCrypt-hashing webhook secrets, and redacting secrets in API responses.
 - **Infrastructure**: Centralized exception handling (`GlobalExceptionHandler`) implementing `IExceptionHandler` and outputting standard RFC 9457 `ProblemDetails`.
 
 ---
@@ -79,10 +80,13 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `3xx`, other `4xx`, SSRF blocks, and invalid configuration: non-retryable failure.
 - **Data Privacy**: Request header values and request bodies are never written to application logs, `Output`, or `ErrorMessage`.
 
-### 4. Automation (Hangfire Background Jobs & Webhooks)
+### 4. Automation (Hangfire Background Jobs, Webhooks & SMTP)
 - **Webhook Triggers (`POST /api/webhooks/{triggerId}`)**:
-  - Public endpoint authenticated via the `X-Webhook-Secret` header compared in constant time (`CryptographicOperations.FixedTimeEquals` over SHA-256 hashes) against the trigger's configured `secret`.
+  - Public endpoint authenticated via the `X-Webhook-Secret` header verified against the BCrypt-hashed `secretHash` stored in the trigger's `ConfigJson`.
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
+- **Real SMTP Delivery (`SendEmailActionHandler`)**:
+  - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
+  - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries transient 4xx SMTP and network/timeout errors.
 - **Schedule Triggers (Cron)**:
   - Backed by Hangfire with SQL Server storage (`DefaultConnection`) and Hangfire Dashboard at `/hangfire` (local requests only by default).
   - Recurring jobs (`schedule-trigger-{triggerId}`) are automatically registered, updated, or removed whenever a trigger or workflow is created, edited, activated/deactivated, or deleted, and reconciled on startup.
@@ -101,9 +105,10 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `POST /api/webhooks/{triggerId}` remains public (`[AllowAnonymous]`) and authenticates callers via `X-Webhook-Secret`.
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
-### 6. Current Security Limitations
-- **`ConfigJson` Storage**: Step and trigger `ConfigJson` is currently stored as plaintext in SQL Server. Do **not** store secrets, API keys, or credentials in `ConfigJson` yet.
-- **Secrets Management**: `Jwt:Key` and `SeedAdmin` credentials must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
+### 6. Secret & Configuration Protection
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values (`***`) in responses. Configure `DataProtection:KeyDirectory` to persist keys across container restarts in Production.
+- **Hashed Webhook Secrets**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses.
+- **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
 
 ---
 
@@ -144,11 +149,12 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration |
 | `DELETE` | `/api/workflows/{workflowId}/triggers/{id}` | Delete trigger |
 
-### Webhooks & Dashboard
+### Webhooks, Health & Dashboard
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/webhooks/{triggerId}` | Public webhook trigger authenticated via `X-Webhook-Secret` header (`202 Accepted`, enqueued in Hangfire) |
-| `GET` | `/hangfire` | Hangfire Dashboard for inspecting recurring jobs and background executions (local requests only) |
+| `GET` | `/health` | Health check endpoint (`200 Healthy`) |
+| `GET` | `/hangfire` | Hangfire Dashboard (enabled only in `Development`, local requests only) |
 
 ### Executions
 | Method | Route | Description |
@@ -170,6 +176,11 @@ Update the database connection string in `appsettings.json` if needed, then conf
 dotnet user-secrets set "Jwt:Key" "your-strong-signing-key-at-least-32-characters"
 dotnet user-secrets set "SeedAdmin:Email" "admin@flowforge.local"
 dotnet user-secrets set "SeedAdmin:Password" "Admin@123456"
+# Optional SMTP settings for SendEmail action
+dotnet user-secrets set "Smtp:Host" "smtp.example.com"
+dotnet user-secrets set "Smtp:From" "noreply@example.com"
+dotnet user-secrets set "Smtp:Username" "smtp-user"
+dotnet user-secrets set "Smtp:Password" "smtp-password"
 ```
 ```json
 {
@@ -189,7 +200,7 @@ dotnet ef database update
 dotnet run
 ```
 
-### Run Unit Tests
+### Run Unit & Integration Tests
 ```bash
 dotnet test FlowForge.slnx
 ```
