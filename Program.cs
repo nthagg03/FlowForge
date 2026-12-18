@@ -132,6 +132,13 @@ builder.Services.AddControllers();
 
 var app = builder.Build();
 
+// Optional automatic migration on startup (enabled in Docker Compose via Database__AutoMigrate=true)
+if (app.Configuration.GetValue<bool>("Database:AutoMigrate"))
+{
+    using var scope = app.Services.CreateScope();
+    scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
+}
+
 // Eagerly resolve ActionHandlerResolver to detect duplicate registrations at startup.
 app.Services.GetRequiredService<IActionHandlerResolver>();
 
