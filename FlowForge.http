@@ -1,16 +1,32 @@
 @FlowForge_HostAddress = http://localhost:5083
 
 ###############################################################################
+# 0. AUTH SETUP (Run once before Sections 1-4 to populate {{token}})
+###############################################################################
+
+# @name authLogin
+POST {{FlowForge_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@flowforge.local",
+  "password": "Admin@123456"
+}
+
+###
+@token = {{authLogin.response.body.$.accessToken}}
+
+###############################################################################
 # 1. WORKFLOW & STEP CRUD (Existing Scenarios)
 ###############################################################################
 
 # @name createWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Daily report",
-  "createdBy": "demo@example.com"
+  "name": "Daily report"
 }
 
 ###
@@ -18,14 +34,17 @@ Content-Type: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -36,6 +55,7 @@ Content-Type: application/json
 ###
 # @name createStep1
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -49,6 +69,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -59,6 +80,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -70,6 +92,7 @@ Content-Type: application/json
 ###
 # Expected: 400 Bad Request because CallApi accepts only http and https URLs.
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -81,6 +104,7 @@ Content-Type: application/json
 ###
 # Expected: 409 Conflict (ProblemDetails) because order 0 already belongs to createStep1.
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -92,6 +116,7 @@ Content-Type: application/json
 ###
 # Expected: 400 Bad Request because WriteLog requires message.
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -103,6 +128,7 @@ Content-Type: application/json
 ###
 # Expected: 400 Bad Request because configJson is malformed.
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -114,6 +140,7 @@ Content-Type: application/json
 ###
 # Expected: 404 Not Found (ProblemDetails) because workflow 9999 does not exist.
 POST {{FlowForge_HostAddress}}/api/workflows/9999/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -125,6 +152,7 @@ Content-Type: application/json
 ###
 # Expected: 400 Bad Request because ActionType 99 is outside the enum.
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -135,14 +163,17 @@ Content-Type: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps/{{stepId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps/{{stepId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -154,6 +185,7 @@ Content-Type: application/json
 ###
 # @name createTrigger
 POST {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/triggers
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -166,14 +198,17 @@ Content-Type: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/triggers
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/triggers/{{triggerId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/triggers/{{triggerId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -184,15 +219,18 @@ Content-Type: application/json
 ###
 # Cascade-delete test: Steps and Triggers above must still exist at this point.
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}
+Authorization: Bearer {{token}}
 
 ###
 # Expected: 404 Not Found because deleting the workflow cascades to its steps.
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/steps
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # Expected: 404 Not Found because deleting the workflow cascades to its triggers.
 GET {{FlowForge_HostAddress}}/api/workflows/{{workflowId}}/triggers
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###############################################################################
@@ -206,11 +244,11 @@ Accept: application/json
 # 1.1 Tạo workflow mới
 # @name createActiveWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Active Notification Pipeline",
-  "createdBy": "dev@example.com"
+  "name": "Active Notification Pipeline"
 }
 
 ###
@@ -219,6 +257,7 @@ Content-Type: application/json
 ###
 # 1.2 Kích hoạt workflow (status = 1: Active)
 PUT {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -230,6 +269,7 @@ Content-Type: application/json
 # 1.3 Thêm Step 1: WriteLog (ActionType = 2)
 # @name createActiveStep1
 POST {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -244,6 +284,7 @@ Content-Type: application/json
 ###
 # 1.4 Thêm Step 2: SendEmail (ActionType = 0)
 POST {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -256,6 +297,7 @@ Content-Type: application/json
 # 1.5 Chạy workflow Active -> Mong đợi 200 OK, Status: 1 (Success)
 # @name runActiveWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -269,11 +311,11 @@ Accept: application/json
 # 2.1 Tạo workflow mới (mặc định status = 0: Draft)
 # @name createDraftWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Draft Workflow",
-  "createdBy": "dev@example.com"
+  "name": "Draft Workflow"
 }
 
 ###
@@ -282,6 +324,7 @@ Content-Type: application/json
 ###
 # 2.2 Thêm Step cho Draft workflow
 POST {{FlowForge_HostAddress}}/api/workflows/{{draftWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -293,6 +336,7 @@ Content-Type: application/json
 ###
 # 2.3 Chạy Draft workflow -> Mong đợi 409 Conflict (ProblemDetails: not Active)
 POST {{FlowForge_HostAddress}}/api/workflows/{{draftWorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -303,11 +347,11 @@ Accept: application/json
 # 3.1 Tạo workflow mới
 # @name createEmptyWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Empty Active Workflow",
-  "createdBy": "dev@example.com"
+  "name": "Empty Active Workflow"
 }
 
 ###
@@ -316,6 +360,7 @@ Content-Type: application/json
 ###
 # 3.2 Kích hoạt workflow mà không thêm step nào
 PUT {{FlowForge_HostAddress}}/api/workflows/{{emptyWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -326,6 +371,7 @@ Content-Type: application/json
 ###
 # 3.3 Chạy workflow không có step -> Mong đợi 400 Bad Request (ProblemDetails: no steps)
 POST {{FlowForge_HostAddress}}/api/workflows/{{emptyWorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -334,6 +380,7 @@ Accept: application/json
 # =============================================================================
 
 POST {{FlowForge_HostAddress}}/api/workflows/999999/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -355,11 +402,11 @@ Accept: application/json
 # 5.1 Tạo workflow cho kịch bản step lỗi
 # @name createFailWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Workflow with Failing Step",
-  "createdBy": "tester@example.com"
+  "name": "Workflow with Failing Step"
 }
 
 ###
@@ -368,6 +415,7 @@ Content-Type: application/json
 ###
 # 5.2 Kích hoạt workflow
 PUT {{FlowForge_HostAddress}}/api/workflows/{{failWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -379,6 +427,7 @@ Content-Type: application/json
 # 5.3 Thêm Step 1 (sau đó cập nhật DB với ConfigJson sai nếu muốn test)
 # @name createFailingStep1
 POST {{FlowForge_HostAddress}}/api/workflows/{{failWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -393,6 +442,7 @@ Content-Type: application/json
 ###
 # 5.4 Thêm Step 2 (không bao giờ được chạy nếu Step 1 thất bại)
 POST {{FlowForge_HostAddress}}/api/workflows/{{failWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -404,6 +454,7 @@ Content-Type: application/json
 ###
 # 5.5 Chạy workflow lỗi (sau khi đã sửa ConfigJson trong DB)
 POST {{FlowForge_HostAddress}}/api/workflows/{{failWorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -413,21 +464,25 @@ Accept: application/json
 
 # 6.1 Lấy danh sách execution theo workflow (phân trang, mới nhất trước)
 GET {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}/executions?page=1&pageSize=10
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 6.2 Lấy danh sách execution của workflow không tồn tại -> Mong đợi 404 Not Found
 GET {{FlowForge_HostAddress}}/api/workflows/999999/executions
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 6.3 Lấy chi tiết execution kèm log từng step theo thứ tự StartedAt
 GET {{FlowForge_HostAddress}}/api/executions/{{executionId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 6.4 Lấy chi tiết execution không tồn tại -> Mong đợi 404 Not Found
 GET {{FlowForge_HostAddress}}/api/executions/999999
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -438,6 +493,7 @@ Accept: application/json
 # =============================================================================
 
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{activeWorkflowId}}/steps/{{step1WithLogsId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###############################################################################
@@ -454,11 +510,11 @@ Accept: application/json
 
 # @name createCallApiOkWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "CallApi 200 OK Test",
-  "createdBy": "tester@example.com"
+  "name": "CallApi 200 OK Test"
 }
 
 ###
@@ -466,6 +522,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -475,6 +532,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -486,6 +544,7 @@ Content-Type: application/json
 ###
 # @name runCallApiOk
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -493,6 +552,7 @@ Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/executions/{{callApiOkExecId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -503,11 +563,11 @@ Accept: application/json
 
 # @name createCallApi500Workflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "CallApi 500 Retry Test",
-  "createdBy": "tester@example.com"
+  "name": "CallApi 500 Retry Test"
 }
 
 ###
@@ -515,6 +575,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -524,6 +585,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -535,6 +597,7 @@ Content-Type: application/json
 ###
 # Step 2 should NOT run when Step 1 fails.
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -546,6 +609,7 @@ Content-Type: application/json
 ###
 # @name runCallApi500
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApi500WorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -553,6 +617,7 @@ Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/executions/{{callApi500ExecId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -563,11 +628,11 @@ Accept: application/json
 
 # @name createCallApi404Workflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "CallApi 404 Non-Retryable Test",
-  "createdBy": "tester@example.com"
+  "name": "CallApi 404 Non-Retryable Test"
 }
 
 ###
@@ -575,6 +640,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{callApi404WorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -584,6 +650,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApi404WorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -595,6 +662,7 @@ Content-Type: application/json
 ###
 # @name runCallApi404
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApi404WorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -602,6 +670,7 @@ Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/executions/{{callApi404ExecId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -614,11 +683,11 @@ Accept: application/json
 
 # @name createCallApiTimeoutWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "CallApi Timeout Test",
-  "createdBy": "tester@example.com"
+  "name": "CallApi Timeout Test"
 }
 
 ###
@@ -626,6 +695,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{callApiTimeoutWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -635,6 +705,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApiTimeoutWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -646,6 +717,7 @@ Content-Type: application/json
 ###
 # @name runCallApiTimeout
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApiTimeoutWorkflowId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -653,6 +725,7 @@ Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/executions/{{callApiTimeoutExecId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -665,11 +738,11 @@ Accept: application/json
 # 5a. localhost
 # @name createSsrfLocalhost
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "SSRF Test - localhost",
-  "createdBy": "tester@example.com"
+  "name": "SSRF Test - localhost"
 }
 
 ###
@@ -677,6 +750,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfLocalhostId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -686,6 +760,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLocalhostId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -696,17 +771,18 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLocalhostId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 5b. 127.0.0.1 (loopback IPv4)
 # @name createSsrfLoopback
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "SSRF Test - 127.0.0.1",
-  "createdBy": "tester@example.com"
+  "name": "SSRF Test - 127.0.0.1"
 }
 
 ###
@@ -714,6 +790,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfLoopbackId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -723,6 +800,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLoopbackId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -733,17 +811,18 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfLoopbackId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 5c. 169.254.169.254 (link-local / cloud metadata)
 # @name createSsrfMetadata
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "SSRF Test - 169.254.169.254",
-  "createdBy": "tester@example.com"
+  "name": "SSRF Test - 169.254.169.254"
 }
 
 ###
@@ -751,6 +830,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfMetadataId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -760,6 +840,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfMetadataId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -770,17 +851,18 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfMetadataId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 5d. 10.0.0.1 (private RFC 1918)
 # @name createSsrfPrivate
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "SSRF Test - 10.0.0.1",
-  "createdBy": "tester@example.com"
+  "name": "SSRF Test - 10.0.0.1"
 }
 
 ###
@@ -788,6 +870,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfPrivateId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -797,6 +880,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfPrivateId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -807,6 +891,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfPrivateId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -817,11 +902,11 @@ Accept: application/json
 
 # @name createSsrfRedirect
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "SSRF Test - Redirect to 127.0.0.1",
-  "createdBy": "tester@example.com"
+  "name": "SSRF Test - Redirect to 127.0.0.1"
 }
 
 ###
@@ -829,6 +914,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{ssrfRedirectId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -838,6 +924,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfRedirectId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -849,6 +936,7 @@ Content-Type: application/json
 ###
 # @name runSsrfRedirect
 POST {{FlowForge_HostAddress}}/api/workflows/{{ssrfRedirectId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -856,6 +944,7 @@ Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/executions/{{ssrfRedirectExecId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -865,6 +954,7 @@ Accept: application/json
 # =============================================================================
 
 POST {{FlowForge_HostAddress}}/api/workflows/{{callApiOkWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -881,11 +971,11 @@ Content-Type: application/json
 
 # @name createFullPipeline
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Full Pipeline - WriteLog + CallApi + SendEmail",
-  "createdBy": "tester@example.com"
+  "name": "Full Pipeline - WriteLog + CallApi + SendEmail"
 }
 
 ###
@@ -893,6 +983,7 @@ Content-Type: application/json
 
 ###
 PUT {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -903,6 +994,7 @@ Content-Type: application/json
 ###
 # @name createFullPipelineStep1
 POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -916,6 +1008,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -926,6 +1019,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -937,6 +1031,7 @@ Content-Type: application/json
 ###
 # @name runFullPipeline
 POST {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/run
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
@@ -944,6 +1039,7 @@ Accept: application/json
 
 ###
 GET {{FlowForge_HostAddress}}/api/executions/{{fullPipelineExecId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -956,11 +1052,13 @@ Accept: application/json
 
 # 9a. Expected: 409 Conflict
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}/steps/{{fullPipelineStep1Id}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # 9b. Expected: 204 No Content
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{fullPipelineId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###############################################################################
@@ -974,11 +1072,11 @@ Accept: application/json
 
 # @name createWebhookWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Webhook Automation Pipeline",
-  "createdBy": "tester@example.com"
+  "name": "Webhook Automation Pipeline"
 }
 
 ###
@@ -986,6 +1084,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -997,6 +1096,7 @@ Content-Type: application/json
 ###
 # @name createWebhookTrigger
 POST {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}/triggers
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -1015,6 +1115,7 @@ X-Webhook-Secret: my-webhook-secret
 ###
 # Activate workflow (status = 1)
 PUT {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -1035,6 +1136,7 @@ X-Webhook-Secret: my-webhook-secret
 ###
 # Check execution history -> TriggerType = 1 (Webhook), Status = 1 (Success)
 GET {{FlowForge_HostAddress}}/api/workflows/{{webhookWorkflowId}}/executions
+Authorization: Bearer {{token}}
 Accept: application/json
 
 
@@ -1044,11 +1146,11 @@ Accept: application/json
 
 # @name createScheduleWorkflow
 POST {{FlowForge_HostAddress}}/api/workflows
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Every-Minute Scheduled Pipeline",
-  "createdBy": "tester@example.com"
+  "name": "Every-Minute Scheduled Pipeline"
 }
 
 ###
@@ -1056,6 +1158,7 @@ Content-Type: application/json
 
 ###
 POST {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}/steps
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -1067,6 +1170,7 @@ Content-Type: application/json
 ###
 # @name createScheduleTrigger
 POST {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}/triggers
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -1077,6 +1181,7 @@ Content-Type: application/json
 ###
 # Activate workflow -> registers recurring job in Hangfire immediately.
 PUT {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -1087,11 +1192,13 @@ Content-Type: application/json
 ###
 # Wait ~1 minute, then check execution history -> TriggerType = 0 (Schedule), Status = 1 (Success)
 GET {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}/executions
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###
 # Cleanup: deleting the workflow removes its Hangfire recurring job as well.
 DELETE {{FlowForge_HostAddress}}/api/workflows/{{scheduleWorkflowId}}
+Authorization: Bearer {{token}}
 Accept: application/json
 
 ###############################################################################

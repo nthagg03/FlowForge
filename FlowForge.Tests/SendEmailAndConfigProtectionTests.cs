@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using FlowForge.Models.Enums;
+using FlowForge.Services;
 using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Security;
 using MailKit.Net.Smtp;
@@ -128,6 +129,55 @@ public class SendEmailAndConfigProtectionTests
         Assert.DoesNotContain("my-hook-secret", hashedWebhook);
         Assert.Contains("\"secretHash\":\"$2", hashedWebhook);
         Assert.Equal("{\"secret\":\"***\"}", sut.RedactTriggerConfig(TriggerType.Webhook, hashedWebhook));
+    }
+
+    [Fact]
+    public void ConfigProtectionService_CaseInsensitiveHeadersAndBody_RedactedAndCorruptedPayloadDoesNotThrow()
+    {
+        var sut = new ConfigProtectionService(new EphemeralDataProtectionProvider());
+        var otherKeySut = new ConfigProtectionService(new EphemeralDataProtectionProvider());
+
+        var raw = "{\"Url\":\"https://api.example.com\",\"Method\":\"POST\",\"Headers\":{\"X-Api-Key\":\"secret-1\"},\"Body\":\"secret-payload\"}";
+        var encrypted = sut.Protect(raw);
+
+        var redacted = sut.RedactStepConfig(ActionType.CallApi, encrypted);
+        Assert.DoesNotContain("secret-1", redacted);
+        Assert.DoesNotContain("secret-payload", redacted);
+        Assert.Contains("\"X-Api-Key\":\"***\"", redacted);
+        Assert.Contains("\"Body\":\"***\"", redacted);
+
+        var corruptedResult = otherKeySut.RedactStepConfig(ActionType.CallApi, encrypted);
+        Assert.Contains("cannot be decrypted", corruptedResult);
+    }
+
+    [Fact]
+    public void ConfigurationJsonValidator_CaseInsensitiveCallApiHeaders_RejectsForbiddenHeader()
+    {
+        var valid = ConfigurationJsonValidator.TryValidateStep(
+            ActionType.CallApi,
+            "{\"Url\":\"https://example.com\",\"Method\":\"GET\",\"Headers\":{\"Host\":\"evil.com\"}}",
+            out var error);
+
+        Assert.False(valid);
+        Assert.Contains("Host", error);
+    }
+
+    [Theory]
+    [InlineData("*/1 * * * *", true)]
+    [InlineData("0 9 * * 1-5", true)]
+    [InlineData("0,30 8-18 * * 0", true)]
+    [InlineData("a b c d e", false)]
+    [InlineData("99 99 99 99 99", false)]
+    [InlineData("*/0 * * * *", false)]
+    [InlineData("* * * *", false)]
+    public void ConfigurationJsonValidator_ScheduleCron_ValidatesFieldBounds(string cron, bool expectedValid)
+    {
+        var actual = ConfigurationJsonValidator.TryValidateTrigger(
+            TriggerType.Schedule,
+            $"{{\"cron\":\"{cron}\"}}",
+            out _);
+
+        Assert.Equal(expectedValid, actual);
     }
 }
 

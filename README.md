@@ -37,7 +37,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 ## Key Features & Design Decisions
 
 ### 1. Centralized Error Handling (`GlobalExceptionHandler`)
-- Custom domain exceptions (`NotFoundException`, `ConflictException`, `BadRequestException`) are mapped to HTTP status codes `404`, `409`, and `400` respectively.
+- Custom domain exceptions (`NotFoundException`, `ConflictException`, `BadRequestException`, `UnauthorizedException`, `ForbiddenException`) are mapped to HTTP status codes `404`, `409`, `400`, `401`, and `403` respectively.
 - All errors are formatted as RFC 9457 `ProblemDetails` for consistency.
 - Step order uniqueness collisions (SQL Server error 2601/2627) and foreign key deletion violations (SQL Server error 547) inherit from `ConflictException` and return `409 Conflict`.
 - Unhandled or unexpected exceptions return `500 Internal Server Error` with a generic message to prevent leaking internal stack traces.
@@ -106,7 +106,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
 ### 6. Secret & Configuration Protection
-- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values (`***`) in responses. Configure `DataProtection:KeyDirectory` to persist keys across container restarts in Production.
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values and request bodies (`***`) in responses. Configure `DataProtection:KeyDirectory` to persist keys across container restarts in Production.
 - **Hashed Webhook Secrets**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses.
 - **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
 
@@ -131,7 +131,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `DELETE` | `/api/workflows/{id}` | Delete workflow and cascade-delete steps & triggers |
 | `POST` | `/api/workflows/{id}/run` | Execute workflow synchronously (`TriggerType.Manual`) |
 
-### Steps
+### Steps (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/workflows/{workflowId}/steps` | Add a step to a workflow |
@@ -140,7 +140,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order |
 | `DELETE` | `/api/workflows/{workflowId}/steps/{id}` | Delete step (prevents deletion if execution logs exist -> `409 Conflict`) |
 
-### Triggers
+### Triggers (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/workflows/{workflowId}/triggers` | Add a trigger to a workflow (`0 = Schedule`, `1 = Webhook`, `2 = Manual`) |
@@ -156,7 +156,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `GET` | `/health` | Health check endpoint (`200 Healthy`) |
 | `GET` | `/hangfire` | Hangfire Dashboard (enabled only in `Development`, local requests only) |
 
-### Executions
+### Executions (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `GET` | `/api/workflows/{workflowId}/executions` | Get paginated executions for a workflow (newest first, `page` & `pageSize`) |

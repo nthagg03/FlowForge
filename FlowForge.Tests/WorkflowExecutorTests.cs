@@ -227,4 +227,42 @@ public class WorkflowExecutorTests
         Assert.Equal(ExecutionStatus.Failed, _createdLogs[0].Status);
         Assert.Equal(1, _createdLogs[0].AttemptCount);
     }
+
+    [Fact]
+    public async Task ExecuteAsync_UnreadableEncryptedConfig_MarksNonRetryableFailedWithoutCallingHandler()
+    {
+        var step = new Step(1, 0, "enc:v1:corrupted", ActionType.CallApi) { Id = 1 };
+        _workflowRepo.Setup(r => r.GetWorkflowWithStepsAsync(1)).ReturnsAsync(CreateActiveWorkflow(step));
+
+        var handler = new Mock<IActionHandler>();
+        _handlerResolver.Setup(r => r.GetHandler(ActionType.CallApi)).Returns(handler.Object);
+
+        var sut = CreateSut();
+        _configProtection.Setup(p => p.Unprotect("enc:v1:corrupted")).Throws(new CryptographicException("bad key"));
+
+        var execution = await sut.ExecuteAsync(1, TriggerType.Manual);
+
+        Assert.Equal(ExecutionStatus.Failed, execution.Status);
+        Assert.Equal(1, _createdLogs[0].AttemptCount);
+        Assert.Contains("decrypted", _createdLogs[0].ErrorMessage);
+        handler.Verify(h => h.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LongErrorMessage_TruncatesTo4000Characters()
+    {
+        var step = new Step(1, 0, "{}", ActionType.WriteLog) { Id = 1 };
+        _workflowRepo.Setup(r => r.GetWorkflowWithStepsAsync(1)).ReturnsAsync(CreateActiveWorkflow(step));
+
+        var handler = new Mock<IActionHandler>();
+        handler
+            .Setup(h => h.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ActionExecutionResult.Failed(new string('e', 5000), isRetryable: false));
+        _handlerResolver.Setup(r => r.GetHandler(ActionType.WriteLog)).Returns(handler.Object);
+
+        var execution = await CreateSut().ExecuteAsync(1, TriggerType.Manual);
+
+        Assert.Equal(ExecutionStatus.Failed, execution.Status);
+        Assert.Equal(4000, _createdLogs[0].ErrorMessage?.Length);
+    }
 }
