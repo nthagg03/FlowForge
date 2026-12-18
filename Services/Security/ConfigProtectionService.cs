@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FlowForge.Models.Enums;
@@ -42,17 +43,31 @@ public class ConfigProtectionService : IConfigProtectionService
         var node = JsonNode.Parse(configJson)?.AsObject()
             ?? throw new InvalidOperationException("Webhook ConfigJson must be a JSON object.");
 
-        var secret = node["secret"]?.GetValue<string>()
+        var secretKey = node
+            .Select(kvp => kvp.Key)
+            .FirstOrDefault(k => string.Equals(k, "secret", StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("Webhook ConfigJson must contain secret.");
 
-        node.Remove("secret");
+        var secret = node[secretKey]?.GetValue<string>()
+            ?? throw new InvalidOperationException("Webhook ConfigJson must contain secret.");
+
+        node.Remove(secretKey);
         node["secretHash"] = BCrypt.Net.BCrypt.HashPassword(secret);
         return node.ToJsonString();
     }
 
     public string RedactStepConfig(ActionType actionType, string storedConfigJson)
     {
-        var plaintext = Unprotect(storedConfigJson);
+        string plaintext;
+        try
+        {
+            plaintext = Unprotect(storedConfigJson);
+        }
+        catch (CryptographicException)
+        {
+            return "{\"error\":\"Configuration cannot be decrypted.\"}";
+        }
+
         if (actionType != ActionType.CallApi)
         {
             return plaintext;
@@ -65,11 +80,20 @@ public class ConfigProtectionService : IConfigProtectionService
                 return plaintext;
             }
 
-            if (obj["headers"] is JsonObject headers)
+            foreach (var key in obj.Select(kvp => kvp.Key).ToList())
             {
-                foreach (var key in headers.Select(kvp => kvp.Key).ToList())
+                if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase) &&
+                    obj[key] is JsonObject headers)
                 {
-                    headers[key] = "***";
+                    foreach (var headerKey in headers.Select(kvp => kvp.Key).ToList())
+                    {
+                        headers[headerKey] = "***";
+                    }
+                }
+                else if (string.Equals(key, "body", StringComparison.OrdinalIgnoreCase) &&
+                    obj[key] is not null)
+                {
+                    obj[key] = "***";
                 }
             }
 

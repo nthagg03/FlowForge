@@ -1,7 +1,7 @@
-using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 using FlowForge.Models.Enums;
+using MimeKit;
 
 namespace FlowForge.Services;
 
@@ -63,7 +63,7 @@ public static class ConfigurationJsonValidator
                     return false;
                 }
 
-                if (config.TryGetProperty("headers", out var headers) &&
+                if (TryGetPropertyCaseInsensitive(config, "headers", out var headers) &&
                     headers.ValueKind != JsonValueKind.Null)
                 {
                     if (!TryValidateCallApiHeaders(headers, out errorMessage))
@@ -72,7 +72,7 @@ public static class ConfigurationJsonValidator
                     }
                 }
 
-                if (config.TryGetProperty("body", out var body) &&
+                if (TryGetPropertyCaseInsensitive(config, "body", out var body) &&
                     body.ValueKind != JsonValueKind.Null)
                 {
                     if (body.ValueKind != JsonValueKind.String)
@@ -93,7 +93,7 @@ public static class ConfigurationJsonValidator
                 return true;
 
             case ActionType.SendEmail:
-                if (!RequireString(config, "to", out var to, out errorMessage) || !MailAddress.TryCreate(to, out _))
+                if (!RequireString(config, "to", out var to, out errorMessage) || !MailboxAddress.TryParse(to, out _))
                 {
                     errorMessage = "ConfigJson must contain a valid email address in to for SendEmail.";
                     return false;
@@ -169,9 +169,24 @@ public static class ConfigurationJsonValidator
         return true;
     }
 
+    private static bool TryGetPropertyCaseInsensitive(JsonElement config, string propertyName, out JsonElement value)
+    {
+        foreach (var property in config.EnumerateObject())
+        {
+            if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
     private static bool RequireString(JsonElement config, string propertyName, out string value, out string errorMessage)
     {
-        if (!config.TryGetProperty(propertyName, out var property) ||
+        if (!TryGetPropertyCaseInsensitive(config, propertyName, out var property) ||
             property.ValueKind != JsonValueKind.String ||
             string.IsNullOrWhiteSpace(property.GetString()))
         {
@@ -245,6 +260,68 @@ public static class ConfigurationJsonValidator
 
     private static bool IsCronExpression(string cron)
     {
-        return cron.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length == 5;
+        var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 5)
+        {
+            return false;
+        }
+
+        return IsValidCronField(parts[0], 0, 59) &&  // minute
+            IsValidCronField(parts[1], 0, 23) &&     // hour
+            IsValidCronField(parts[2], 1, 31) &&     // day of month
+            IsValidCronField(parts[3], 1, 12) &&     // month
+            IsValidCronField(parts[4], 0, 7);        // day of week (0 and 7 = Sunday)
+    }
+
+    private static bool IsValidCronField(string field, int min, int max)
+    {
+        foreach (var segment in field.Split(','))
+        {
+            if (string.IsNullOrEmpty(segment))
+            {
+                return false;
+            }
+
+            var stepParts = segment.Split('/');
+            if (stepParts.Length > 2)
+            {
+                return false;
+            }
+
+            if (stepParts.Length == 2 && (!int.TryParse(stepParts[1], out var step) || step < 1 || step > max))
+            {
+                return false;
+            }
+
+            var rangePart = stepParts[0];
+            if (rangePart == "*")
+            {
+                continue;
+            }
+
+            var bounds = rangePart.Split('-');
+            if (bounds.Length == 1)
+            {
+                if (!int.TryParse(bounds[0], out var value) || value < min || value > max)
+                {
+                    return false;
+                }
+            }
+            else if (bounds.Length == 2)
+            {
+                if (!int.TryParse(bounds[0], out var start) ||
+                    !int.TryParse(bounds[1], out var end) ||
+                    start < min || end > max || start > end)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

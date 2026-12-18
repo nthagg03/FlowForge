@@ -48,20 +48,31 @@ public class HangfireScheduleSyncService : IScheduleSyncService
         var workflowId = trigger.WorkflowId;
         var triggerId = trigger.Id;
 
-        _recurringJobManager.AddOrUpdate<IWorkflowJobRunner>(
-            jobId,
-            runner => runner.RunScheduledWorkflowAsync(workflowId, triggerId),
-            cron,
-            new RecurringJobOptions
-            {
-                TimeZone = TimeZoneInfo.Utc
-            });
+        try
+        {
+            _recurringJobManager.AddOrUpdate<IWorkflowJobRunner>(
+                jobId,
+                runner => runner.RunScheduledWorkflowAsync(workflowId, triggerId),
+                cron,
+                new RecurringJobOptions
+                {
+                    TimeZone = TimeZoneInfo.Utc
+                });
 
-        _logger.LogInformation(
-            "Synchronized Hangfire recurring job {JobId} for workflow {WorkflowId} with cron '{Cron}'.",
-            jobId,
-            workflowId,
-            cron);
+            _logger.LogInformation(
+                "Synchronized Hangfire recurring job {JobId} for workflow {WorkflowId} with cron '{Cron}'.",
+                jobId,
+                workflowId,
+                cron);
+        }
+        catch (FormatException)
+        {
+            _logger.LogWarning(
+                "Invalid cron expression '{Cron}' for trigger {TriggerId}; removing recurring job.",
+                cron,
+                triggerId);
+            _recurringJobManager.RemoveIfExists(jobId);
+        }
     }
 
     public void RemoveTrigger(int triggerId)
@@ -114,21 +125,26 @@ public class HangfireScheduleSyncService : IScheduleSyncService
         try
         {
             using var document = JsonDocument.Parse(configJson);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("cron", out var cronProperty) ||
-                cronProperty.ValueKind != JsonValueKind.String)
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return false;
             }
 
-            var value = cronProperty.GetString();
-            if (string.IsNullOrWhiteSpace(value))
+            foreach (var property in document.RootElement.EnumerateObject())
             {
-                return false;
+                if (string.Equals(property.Name, "cron", StringComparison.OrdinalIgnoreCase) &&
+                    property.Value.ValueKind == JsonValueKind.String)
+                {
+                    var value = property.Value.GetString();
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        cron = value.Trim();
+                        return true;
+                    }
+                }
             }
 
-            cron = value.Trim();
-            return true;
+            return false;
         }
         catch (JsonException)
         {
