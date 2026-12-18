@@ -1,4 +1,3 @@
-using FlowForge.Models.Enums;
 using System.ComponentModel.DataAnnotations;
 
 namespace FlowForge.Models.DTOs;

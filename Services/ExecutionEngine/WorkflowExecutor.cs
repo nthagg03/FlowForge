@@ -14,6 +14,7 @@ public class WorkflowExecutor : IWorkflowExecutor
 
     // Maximum length of step output stored to the database (matches DB column constraint).
     private const int MaxOutputLength = 2000;
+    private const int MaxErrorMessageLength = 4000;
 
     // Delay between retry attempts in milliseconds.
     private static readonly int[] RetryDelaysMs = [1000, 2000];
@@ -187,12 +188,12 @@ public class WorkflowExecutor : IWorkflowExecutor
         if (lastResult is { Success: true })
         {
             log.Status = ExecutionStatus.Success;
-            log.Output = Truncate(lastResult.Output);
+            log.Output = Truncate(lastResult.Output, MaxOutputLength);
         }
         else
         {
             log.Status = ExecutionStatus.Failed;
-            log.ErrorMessage = lastResult?.ErrorMessage;
+            log.ErrorMessage = Truncate(lastResult?.ErrorMessage, MaxErrorMessageLength);
         }
 
         log.CompletedAt = _timeProvider.GetUtcNow().UtcDateTime;
@@ -203,10 +204,10 @@ public class WorkflowExecutor : IWorkflowExecutor
 
     // -------------------------------------------------------------------------
 
-    private string? Truncate(string? value) =>
-        value is null || value.Length <= MaxOutputLength
+    private static string? Truncate(string? value, int maxLength) =>
+        value is null || value.Length <= maxLength
             ? value
-            : value[..MaxOutputLength];
+            : value[..maxLength];
 
     /// <summary>
     /// Best-effort save that logs but does not rethrow, so the finally block in
