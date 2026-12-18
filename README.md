@@ -1,16 +1,73 @@
 # FlowForge
 
-FlowForge is a workflow automation platform built with ASP.NET Core Web API (.NET 10), Entity Framework Core, and SQL Server Express.
+[![CI](https://github.com/nthagg03/FlowForge/actions/workflows/ci.yml/badge.svg)](https://github.com/nthagg03/FlowForge/actions/workflows/ci.yml)
+
+FlowForge is a backend workflow automation platform built with **ASP.NET Core Web API (.NET 10)**, **Entity Framework Core**, **SQL Server**, **Hangfire**, and **JWT Authentication**. Users define multi-step workflows triggered manually, on cron schedules, or via authenticated webhooks, with retryable execution tracking and SSRF-hardened outbound HTTP actions.
+
+### Highlights
+- **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
+- **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
+- **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
+- **Automated Verification & Packaging**: 87 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode and live MailKit SMTP wire delivery), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI.
 
 ---
 
 ## Architecture Overview
 
-FlowForge follows a clean layered architecture:
+```mermaid
+flowchart LR
+    Client["Client / REST API"] -->|JWT Bearer| Controllers
+    WebhookCaller["External Webhook"] -->|X-Webhook-Secret| Webhooks["WebhooksController"]
+    HangfireCron["Hangfire Cron Scheduler"] --> JobRunner["WorkflowJobRunner"]
+
+    subgraph API ["ASP.NET Core Web API (.NET 10)"]
+        Controllers["Controllers (Auth, Workflows, Steps, Triggers, Executions)"]
+        Webhooks --> WebhookSvc["WebhookService"]
+        Controllers --> Services["Services (Workflow, Step, Trigger, Auth)"]
+        Services --> ConfigProt["ConfigProtectionService (Data Protection + BCrypt)"]
+        Services --> Sync["HangfireScheduleSyncService"]
+        WebhookSvc --> HangfireQueue["Hangfire Background Queue"]
+        HangfireQueue --> JobRunner
+        Controllers --> Executor["WorkflowExecutor"]
+        JobRunner --> Executor
+        Executor --> Resolver["ActionHandlerResolver"]
+        Resolver --> WriteLog["WriteLogActionHandler"]
+        Resolver --> CallApi["CallApiActionHandler (SSRF ConnectCallback)"]
+        Resolver --> SendEmail["SendEmailActionHandler (MailKit SMTP)"]
+        Services --> Repos["Repositories (EF Core)"]
+        Executor --> Repos
+    end
+
+    Repos --> SqlServer[("SQL Server (Domain Tables + Hangfire)")]
+    Sync --> SqlServer
 ```
-Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express)
-                      |
-                ExecutionEngine
+
+### Execution Flow (`Trigger -> Engine -> Handlers -> Log`)
+
+```mermaid
+sequenceDiagram
+    participant T as Trigger (Manual / Webhook / Cron)
+    participant E as WorkflowExecutor
+    participant P as ConfigProtectionService
+    participant H as IActionHandler (WriteLog / CallApi / SendEmail)
+    participant DB as SQL Server
+
+    T->>E: ExecuteAsync(workflowId, triggerType)
+    E->>DB: Pre-flight check (Exists, Active, has Steps)
+    E->>DB: Create WorkflowExecution (Running)
+    loop Each Step ordered by Order ASC
+        E->>DB: Create StepExecutionLog (Running)
+        E->>P: Unprotect(step.ConfigJson)
+        loop Up to 3 attempts (backoff 1s, 2s if IsRetryable)
+            E->>H: ExecuteAsync(decryptedConfig, ct)
+            H-->>E: ActionExecutionResult (Success / Failed + IsRetryable)
+        end
+        E->>DB: Update StepExecutionLog (Success / Failed, AttemptCount, Output/Error)
+        alt Step Failed
+            Note over E: Stop immediately; remaining steps do not run
+        end
+    end
+    E->>DB: finally -> Finalize WorkflowExecution (Success / Failed, CompletedAt)
 ```
 
 - **Controllers**: Thin HTTP controllers that perform request binding and status code mapping.
@@ -166,7 +223,24 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 
 ## Getting Started
 
-### Prerequisites
+### Option A: Run with Docker Compose (Recommended)
+1. Copy the environment template and set strong credentials:
+```bash
+cp .env.example .env
+```
+2. Start SQL Server 2022 and the FlowForge API (auto-applies EF Core migrations and persists Data Protection keys in a Docker volume):
+```bash
+docker compose up --build
+```
+3. Verify the API is healthy:
+```bash
+curl http://localhost:8080/health
+```
+*(In `Production` mode, `/hangfire` and `/openapi/v1.json` are disabled by default. Set `ASPNETCORE_ENVIRONMENT=Development` in `.env` to inspect the Hangfire Dashboard locally.)*
+
+### Option B: Run Locally (.NET 10 + SQL Server Express)
+
+#### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/)
 - SQL Server Express / LocalDB
 
@@ -206,4 +280,9 @@ dotnet test FlowForge.slnx
 ```
 
 ### Testing the Endpoints
-Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider. The file covers all execution engine scenarios, happy paths, and edge cases.
+Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
+
+### CI/CD
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 87 unit and integration tests).
+2. `docker build` to verify the multi-stage Linux container image.
