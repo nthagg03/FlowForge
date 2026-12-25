@@ -65,6 +65,7 @@ public class CallApiActionHandler : IActionHandler
         }
 
         var client = _httpClientFactory.CreateClient(HttpClientName);
+        var isSafeToRetryUncertain = IsIdempotentMethod(httpMethod) || HasIdempotencyKeyHeader(config.Headers);
 
         using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         requestCts.CancelAfter(RequestTimeout);
@@ -93,7 +94,10 @@ public class CallApiActionHandler : IActionHandler
                 return ActionExecutionResult.Succeeded(output);
             }
 
-            if (statusCode is 408 or 429 or (>= 500 and <= 599))
+            // 429/503 indicate explicit pre-processing rejection (safe to retry).
+            // Other 408/5xx outcomes are only retried for idempotent methods or when Idempotency-Key is supplied.
+            if (statusCode is 429 or 503 ||
+                (isSafeToRetryUncertain && statusCode is 408 or (>= 500 and <= 599)))
             {
                 return ActionExecutionResult.Failed(
                     $"HTTP request failed with status {statusLine}.",
@@ -122,7 +126,11 @@ public class CallApiActionHandler : IActionHandler
             }
 
             _logger.LogWarning("CallApi {Method} to {Host} timed out", httpMethod.Method, uri.Host);
-            return ActionExecutionResult.Failed("HTTP request timed out.", isRetryable: true);
+            return ActionExecutionResult.Failed(
+                isSafeToRetryUncertain
+                    ? "HTTP request timed out."
+                    : "HTTP request timed out; non-idempotent request not retried without Idempotency-Key.",
+                isRetryable: isSafeToRetryUncertain);
         }
         catch (SsrfBlockedException)
         {
@@ -138,9 +146,22 @@ public class CallApiActionHandler : IActionHandler
             }
 
             _logger.LogWarning("CallApi {Method} to {Host} failed due to a network error", httpMethod.Method, uri.Host);
-            return ActionExecutionResult.Failed("HTTP request failed due to a network error.", isRetryable: true);
+            return ActionExecutionResult.Failed(
+                isSafeToRetryUncertain
+                    ? "HTTP request failed due to a network error."
+                    : "HTTP request failed due to a network error; non-idempotent request not retried without Idempotency-Key.",
+                isRetryable: isSafeToRetryUncertain);
         }
     }
+
+    private static bool IsIdempotentMethod(HttpMethod method) =>
+        method == HttpMethod.Get || method == HttpMethod.Put || method == HttpMethod.Delete;
+
+    private static bool HasIdempotencyKeyHeader(Dictionary<string, string>? headers) =>
+        headers is not null &&
+        headers.Any(kvp =>
+            string.Equals(kvp.Key, "Idempotency-Key", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(kvp.Value));
 
     private static bool TryValidateConfig(
         CallApiConfig config,

@@ -95,6 +95,11 @@ public class ConfigProtectionService : IConfigProtectionService
                 {
                     obj[key] = "***";
                 }
+                else if (string.Equals(key, "url", StringComparison.OrdinalIgnoreCase) &&
+                    obj[key]?.GetValue<string>() is { } rawUrl)
+                {
+                    obj[key] = RedactSensitiveQueryParams(rawUrl);
+                }
             }
 
             return obj.ToJsonString();
@@ -111,4 +116,47 @@ public class ConfigProtectionService : IConfigProtectionService
             ? "{\"secret\":\"***\"}"
             : storedConfigJson;
     }
+
+    private static string RedactSensitiveQueryParams(string rawUrl)
+    {
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Query))
+        {
+            return rawUrl;
+        }
+
+        var parts = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries);
+        var changed = false;
+
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var eqIdx = parts[i].IndexOf('=');
+            if (eqIdx <= 0)
+            {
+                continue;
+            }
+
+            var paramName = Uri.UnescapeDataString(parts[i][..eqIdx]);
+            if (IsSensitiveQueryParam(paramName))
+            {
+                parts[i] = $"{parts[i][..eqIdx]}=***";
+                changed = true;
+            }
+        }
+
+        if (!changed)
+        {
+            return rawUrl;
+        }
+
+        var builder = new UriBuilder(uri) { Query = string.Join('&', parts) };
+        return builder.Uri.GetComponents(UriComponents.AbsoluteUri, UriFormat.Unescaped);
+    }
+
+    private static bool IsSensitiveQueryParam(string name) =>
+        name.Contains("key", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("auth", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "sig", StringComparison.OrdinalIgnoreCase);
 }
