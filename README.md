@@ -8,7 +8,25 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
 - **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
 - **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
-- **Automated Verification & Packaging**: 97 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout rotation, legacy plaintext migration, and real HTTP execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI with a SQL Server 2022 service container.
+- **Automated Verification & Packaging**: 98 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout rotation, legacy plaintext migration, and real HTTP execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI with a SQL Server 2022 service container.
+
+---
+
+## Repository Structure
+
+```text
+FlowForge/
+├── backend/
+│   ├── FlowForge/            # ASP.NET Core Web API (.NET 10)
+│   ├── FlowForge.Tests/      # xUnit unit & integration tests
+│   ├── FlowForge.slnx
+│   ├── Dockerfile
+│   └── .dockerignore
+├── frontend/                 # React + TypeScript + Vite
+├── .github/workflows/ci.yml
+├── docker-compose.yml
+└── .env.example
+```
 
 ---
 
@@ -253,8 +271,9 @@ curl http://localhost:8080/health
 - SQL Server Express / LocalDB
 
 ### Configuration
-Update the database connection string in `appsettings.json` if needed, then configure `Jwt:Key` (minimum 32 bytes) and optional `SeedAdmin` credentials via `dotnet user-secrets`:
+Update the database connection string in `backend/FlowForge/appsettings.json` if needed, then configure `Jwt:Key` (minimum 32 bytes) and optional `SeedAdmin` credentials via `dotnet user-secrets`:
 ```bash
+cd backend/FlowForge
 dotnet user-secrets set "Jwt:Key" "your-strong-signing-key-at-least-32-characters"
 dotnet user-secrets set "SeedAdmin:Email" "admin@flowforge.local"
 dotnet user-secrets set "SeedAdmin:Password" "Admin@123456"
@@ -274,11 +293,13 @@ dotnet user-secrets set "Smtp:Password" "smtp-password"
 
 ### Apply Migrations
 ```bash
+cd backend/FlowForge
 dotnet ef database update
 ```
 
 ### Run the Application
 ```bash
+cd backend/FlowForge
 dotnet run
 ```
 
@@ -301,11 +322,11 @@ Backend CORS origins are configured via `Cors:AllowedOrigins` (default `http://l
 
 ### Run Unit & Integration Tests
 ```bash
-dotnet test FlowForge.slnx
+dotnet test backend/FlowForge.slnx
 ```
 
 ### Testing the Endpoints
-Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
+Open and run requests in `backend/FlowForge/FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
 
 ### CI/CD
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main` with a SQL Server 2022 service container:

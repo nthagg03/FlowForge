@@ -2,11 +2,11 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-COPY FlowForge.csproj ./
-RUN dotnet restore FlowForge.csproj
+COPY FlowForge/FlowForge.csproj ./FlowForge/
+RUN dotnet restore FlowForge/FlowForge.csproj
 
-COPY . ./
-RUN dotnet publish FlowForge.csproj -c Release -o /app/publish --no-restore /p:UseAppHost=false
+COPY FlowForge/ ./FlowForge/
+RUN dotnet publish FlowForge/FlowForge.csproj -c Release -o /app/publish --no-restore /p:UseAppHost=false
 
 # Stage 2: Minimal runtime image
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
