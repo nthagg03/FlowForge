@@ -1,0 +1,436 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  GitBranch,
+  Pencil,
+  Play,
+  Plus,
+  Power,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  ConfirmModal,
+  EmptyState,
+  ErrorAlert,
+  LoadingState,
+  WorkflowStatusBadge,
+  useToast,
+} from '../components/UiStates';
+import { useAuth } from '../features/auth/AuthContext';
+import { ApiError } from '../services/apiClient';
+import { workflowApi } from '../services/workflowApi';
+import {
+  WorkflowStatus,
+  formatDateTime,
+  type WorkflowResponseDto,
+} from '../types/api';
+
+const PAGE_SIZE = 10;
+
+export function WorkflowsPage() {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const navigate = useNavigate();
+
+  const [workflows, setWorkflows] = useState<WorkflowResponseDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | WorkflowStatus>('all');
+  const [page, setPage] = useState(1);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [renameTarget, setRenameTarget] = useState<WorkflowResponseDto | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<WorkflowResponseDto | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
+
+  const loadWorkflows = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await workflowApi.list();
+      setWorkflows(data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load workflows.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWorkflows();
+  }, [loadWorkflows]);
+
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return workflows.filter((wf) => {
+      if (statusFilter !== 'all' && wf.status !== statusFilter) return false;
+      if (query && !wf.name.toLowerCase().includes(query)) return false;
+      return true;
+    });
+  }, [workflows, search, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const handleCreate = async (event: FormEvent) => {
+    event.preventDefault();
+    const name = newName.trim();
+    if (!name) {
+      notify('Workflow name is required.', 'error');
+      return;
+    }
+
+    setModalBusy(true);
+    try {
+      const created = await workflowApi.create(name);
+      setWorkflows((prev) => [created, ...prev]);
+      setCreateOpen(false);
+      setNewName('');
+      notify(`Created workflow "${created.name}".`);
+      navigate(`/workflows/${created.id}/builder`);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to create workflow.', 'error');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleRename = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!renameTarget) return;
+    const name = renameValue.trim();
+    if (!name) {
+      notify('Workflow name is required.', 'error');
+      return;
+    }
+
+    setModalBusy(true);
+    try {
+      const updated = await workflowApi.update(renameTarget.id, name, renameTarget.status);
+      setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      setRenameTarget(null);
+      notify(`Renamed workflow to "${updated.name}".`);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to rename workflow.', 'error');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleToggleStatus = async (wf: WorkflowResponseDto) => {
+    const nextStatus = wf.status === WorkflowStatus.Active ? WorkflowStatus.Inactive : WorkflowStatus.Active;
+    setBusyId(wf.id);
+    try {
+      const updated = await workflowApi.update(wf.id, wf.name, nextStatus);
+      setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      notify(`Workflow "${updated.name}" is now ${nextStatus === WorkflowStatus.Active ? 'Active' : 'Inactive'}.`);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to update workflow status.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRun = async (wf: WorkflowResponseDto) => {
+    setBusyId(wf.id);
+    try {
+      const execution = await workflowApi.run(wf.id);
+      notify(`Workflow finished with execution #${execution.id}.`, 'info');
+      navigate(`/executions/${execution.id}`);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to run workflow.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setModalBusy(true);
+    try {
+      await workflowApi.remove(deleteTarget.id);
+      setWorkflows((prev) => prev.filter((w) => w.id !== deleteTarget.id));
+      notify(`Deleted workflow "${deleteTarget.name}".`);
+      setDeleteTarget(null);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to delete workflow.', 'error');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  if (loading) return <LoadingState message="Loading workflows..." />;
+  if (error) return <ErrorAlert message={error} onRetry={() => void loadWorkflows()} />;
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Workflows</h1>
+          <p className="page-subtitle">Create, configure, toggle, and run sequential automation pipelines.</p>
+        </div>
+        <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+          <Plus size={16} />
+          <span>New Workflow</span>
+        </button>
+      </div>
+
+      <div className="filter-bar">
+        <div className="form-field search-field">
+          <label htmlFor="wf-search">Search</label>
+          <input
+            id="wf-search"
+            className="input"
+            placeholder="Filter by workflow name..."
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+          />
+        </div>
+        <div className="form-field">
+          <label htmlFor="wf-status">Status</label>
+          <select
+            id="wf-status"
+            className="select"
+            value={statusFilter}
+            onChange={(e) => {
+              const val = e.target.value;
+              setStatusFilter(val === 'all' ? 'all' : (Number(val) as WorkflowStatus));
+              setPage(1);
+            }}
+          >
+            <option value="all">All statuses</option>
+            <option value={WorkflowStatus.Active}>Active</option>
+            <option value={WorkflowStatus.Draft}>Draft</option>
+            <option value={WorkflowStatus.Inactive}>Inactive</option>
+          </select>
+        </div>
+      </div>
+
+      {pageItems.length === 0 ? (
+        <EmptyState
+          title="No workflows found"
+          description={
+            workflows.length === 0
+              ? 'Create your first workflow to start automating tasks.'
+              : 'Try adjusting your search or status filter.'
+          }
+          action={
+            workflows.length === 0 ? (
+              <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+                <Plus size={16} />
+                <span>Create Workflow</span>
+              </button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Status</th>
+                  {user?.isAdmin && <th>Owner</th>}
+                  <th>Created</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageItems.map((wf) => (
+                  <tr key={wf.id}>
+                    <td>
+                      <Link to={`/workflows/${wf.id}/builder`} style={{ fontWeight: 600 }}>
+                        {wf.name}
+                      </Link>
+                      <div className="field-hint">ID #{wf.id}</div>
+                    </td>
+                    <td>
+                      <WorkflowStatusBadge status={wf.status} />
+                    </td>
+                    {user?.isAdmin && <td>{wf.ownerEmail ?? `User #${wf.userId}`}</td>}
+                    <td>{formatDateTime(wf.createdAt)}</td>
+                    <td>
+                      <div className="actions-row" style={{ justifyContent: 'flex-end' }}>
+                        <Link to={`/workflows/${wf.id}/builder`} className="btn btn-secondary btn-sm">
+                          <GitBranch size={13} />
+                          <span>Builder</span>
+                        </Link>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={busyId === wf.id || wf.status !== WorkflowStatus.Active}
+                          title={wf.status === WorkflowStatus.Active ? 'Run workflow now' : 'Activate workflow first'}
+                          onClick={() => void handleRun(wf)}
+                        >
+                          <Play size={13} />
+                          <span>Run</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-icon btn-sm"
+                          disabled={busyId === wf.id}
+                          title={wf.status === WorkflowStatus.Active ? 'Deactivate' : 'Activate'}
+                          onClick={() => void handleToggleStatus(wf)}
+                          aria-label={wf.status === WorkflowStatus.Active ? 'Deactivate workflow' : 'Activate workflow'}
+                        >
+                          <Power size={14} color={wf.status === WorkflowStatus.Active ? 'var(--success)' : 'var(--text-muted)'} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-sm"
+                          title="Rename"
+                          onClick={() => {
+                            setRenameTarget(wf);
+                            setRenameValue(wf.name);
+                          }}
+                          aria-label="Rename workflow"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger-outline btn-icon btn-sm"
+                          title="Delete"
+                          onClick={() => setDeleteTarget(wf)}
+                          aria-label="Delete workflow"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="pagination">
+            <span>
+              Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} of{' '}
+              {filtered.length}
+            </span>
+            <div className="actions-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft size={14} />
+                <span>Prev</span>
+              </button>
+              <span>
+                Page {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                <span>Next</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {createOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="create-wf-title">
+          <div className="modal" style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <h2 id="create-wf-title">New Workflow</h2>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setCreateOpen(false)} aria-label="Close">
+                <X size={18} />
+              </button>
+            </div>
+            <form className="form-stack" onSubmit={(e) => void handleCreate(e)}>
+              <div className="form-field">
+                <label htmlFor="new-wf-name">Workflow Name</label>
+                <input
+                  id="new-wf-name"
+                  className="input"
+                  maxLength={200}
+                  placeholder="e.g. Daily API Health Report"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setCreateOpen(false)} disabled={modalBusy}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={modalBusy}>
+                  {modalBusy ? 'Creating...' : 'Create & Open Builder'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {renameTarget && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rename-wf-title">
+          <div className="modal" style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <h2 id="rename-wf-title">Rename Workflow</h2>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setRenameTarget(null)} aria-label="Close">
+                <X size={18} />
+              </button>
+            </div>
+            <form className="form-stack" onSubmit={(e) => void handleRename(e)}>
+              <div className="form-field">
+                <label htmlFor="rename-wf-input">New Name</label>
+                <input
+                  id="rename-wf-input"
+                  className="input"
+                  maxLength={200}
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setRenameTarget(null)} disabled={modalBusy}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={modalBusy}>
+                  {modalBusy ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <ConfirmModal
+          title="Delete workflow"
+          message={`Delete "${deleteTarget.name}" and all of its steps, triggers, and execution history? This cannot be undone.`}
+          confirmLabel="Delete"
+          danger
+          busy={modalBusy}
+          onConfirm={() => void handleDelete()}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
