@@ -89,8 +89,11 @@ public class SendEmailActionHandler : IActionHandler
                 throw;
             }
 
+            // Do not auto-retry timeouts: SMTP server may have already queued the message.
             _logger.LogWarning("SMTP send to {To} timed out", config.To);
-            return ActionExecutionResult.Failed("SMTP request timed out.", isRetryable: true);
+            return ActionExecutionResult.Failed(
+                "SMTP request timed out; not retried to avoid duplicate email delivery.",
+                isRetryable: false);
         }
         catch (AuthenticationException)
         {
@@ -104,10 +107,19 @@ public class SendEmailActionHandler : IActionHandler
             _logger.LogWarning("SMTP command failed with status {StatusCode}", statusCode);
             return ActionExecutionResult.Failed($"SMTP server rejected email (status {statusCode}).", isRetryable);
         }
-        catch (Exception ex) when (ex is SmtpProtocolException or IOException or SocketException)
+        catch (SocketException)
         {
-            _logger.LogWarning("SMTP delivery failed due to a transient network/protocol error");
-            return ActionExecutionResult.Failed("SMTP delivery failed due to a network error.", isRetryable: true);
+            // TCP connection failure before delivery is safe to retry.
+            _logger.LogWarning("SMTP connection failed due to a network error");
+            return ActionExecutionResult.Failed("SMTP connection failed due to a network error.", isRetryable: true);
+        }
+        catch (Exception ex) when (ex is SmtpProtocolException or IOException)
+        {
+            // Mid-stream interruption has an uncertain outcome; avoid duplicate emails.
+            _logger.LogWarning("SMTP delivery interrupted mid-stream");
+            return ActionExecutionResult.Failed(
+                "SMTP delivery outcome uncertain due to connection interruption; not retried to avoid duplicate email delivery.",
+                isRetryable: false);
         }
     }
 }
