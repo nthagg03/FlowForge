@@ -198,7 +198,8 @@ sequenceDiagram
 | `POST` | `/api/workflows/{workflowId}/steps` | Add a step to a workflow |
 | `GET` | `/api/workflows/{workflowId}/steps` | Get all steps for a workflow ordered by `Order` |
 | `GET` | `/api/workflows/{workflowId}/steps/{id}` | Get step by ID |
-| `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order |
+| `PUT` | `/api/workflows/{workflowId}/steps/reorder` | Atomically reorder all steps in a single DB transaction (`{ stepIds }`) |
+| `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order (preserves redacted `***` `CallApi` secrets) |
 | `DELETE` | `/api/workflows/{workflowId}/steps/{id}` | Delete step (prevents deletion if execution logs exist -> `409 Conflict`) |
 
 ### Triggers (`[Authorize]`)
@@ -217,9 +218,11 @@ sequenceDiagram
 | `GET` | `/health` | Health check endpoint (`200 Healthy`) |
 | `GET` | `/hangfire` | Hangfire Dashboard (enabled only in `Development`, local requests only) |
 
-### Executions (`[Authorize]`)
+### Dashboard & Executions (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
+| `GET` | `/api/dashboard/summary` | Workflow & execution summary counts + 10 recent executions (scoped per user or all for Admin) |
+| `GET` | `/api/executions` | Paginated global executions filtered by `workflowId`, `status`, `from`, `to`, `page`, `pageSize` |
 | `GET` | `/api/workflows/{workflowId}/executions` | Get paginated executions for a workflow (newest first, `page` & `pageSize`) |
 | `GET` | `/api/executions/{id}` | Get execution details with chronological step logs (`0 = Running`, `1 = Success`, `2 = Failed`, `3 = Cancelled`) |
 | `POST` | `/api/executions/{id}/cancel` | Request cancellation of an active `Running` execution (`202 Accepted`; `409` if not running) |
@@ -279,6 +282,23 @@ dotnet ef database update
 dotnet run
 ```
 
+### Run the Frontend (React + TypeScript + Vite)
+1. Copy the environment file (default points to `http://localhost:5083`):
+```bash
+cd frontend
+cp .env.example .env
+```
+2. Install dependencies and start the Vite dev server (`http://localhost:5173`):
+```bash
+npm install
+npm run dev
+```
+3. Build for production:
+```bash
+npm run build
+```
+Backend CORS origins are configured via `Cors:AllowedOrigins` (default `http://localhost:5173` in `appsettings.Development.json`; set `Cors__AllowedOrigins__0` in Production).
+
 ### Run Unit & Integration Tests
 ```bash
 dotnet test FlowForge.slnx
@@ -289,5 +309,6 @@ Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Clie
 
 ### CI/CD
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main` with a SQL Server 2022 service container:
-1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 97 unit, HTTP integration, and real SQL Server + Hangfire tests).
-2. `docker build` to verify the multi-stage Linux container image.
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 98 unit, HTTP integration, and real SQL Server + Hangfire tests).
+2. `npm ci` and `npm run build` in `frontend/` (TypeScript check + Vite production bundle).
+3. `docker build` to verify the multi-stage Linux container image.
