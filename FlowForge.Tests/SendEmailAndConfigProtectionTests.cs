@@ -194,6 +194,22 @@ public class SendEmailAndConfigProtectionTests
     }
 
     [Fact]
+    public void ConfigProtectionService_RedactsSensitiveQueryParamsInCallApiUrl()
+    {
+        var sut = new ConfigProtectionService(new EphemeralDataProtectionProvider());
+        var raw = "{\"url\":\"https://api.example.com/hook?api_key=secret123&token=abc&mode=fast\",\"method\":\"GET\"}";
+        var encrypted = sut.Protect(raw);
+
+        var redacted = sut.RedactStepConfig(ActionType.CallApi, encrypted);
+
+        Assert.DoesNotContain("secret123", redacted);
+        Assert.DoesNotContain("token=abc", redacted);
+        Assert.Contains("api_key=***", redacted);
+        Assert.Contains("token=***", redacted);
+        Assert.Contains("mode=fast", redacted);
+    }
+
+    [Fact]
     public void ConfigurationJsonValidator_CaseInsensitiveCallApiHeaders_RejectsForbiddenHeader()
     {
         var valid = ConfigurationJsonValidator.TryValidateStep(

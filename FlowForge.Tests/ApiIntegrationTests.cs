@@ -268,16 +268,81 @@ public class ApiIntegrationTests
         Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(whReq)).StatusCode);
     }
 
+    [Fact]
+    public async Task CancelRunningExecution_OverHttp_CancelsInFlightHandlerAndPersistsCancelledStatus()
+    {
+        var stepStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowHandler = new BlockingTestActionHandler(stepStarted);
+
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port, services =>
+        {
+            services.RemoveAll<FlowForge.Services.ExecutionEngine.IActionHandler>();
+            services.AddSingleton<FlowForge.Services.ExecutionEngine.IActionHandler>(slowHandler);
+        });
+
+        using var client = factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = "admin@test.local", password = "Admin@123456" });
+        var auth = (await login.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
+
+        var wf = (await (await client.PostAsJsonAsync("/api/workflows", new { name = "Cancellable Flow" }))
+            .Content.ReadFromJsonAsync<WorkflowResponseDto>())!;
+        await client.PostAsJsonAsync($"/api/workflows/{wf.Id}/steps", new
+        {
+            order = 0,
+            actionType = ActionType.WriteLog,
+            configJson = "{\"message\":\"wait\"}"
+        });
+        await client.PutAsJsonAsync($"/api/workflows/{wf.Id}", new { name = "Cancellable Flow", status = WorkflowStatus.Active });
+
+        var runTask = client.PostAsync($"/api/workflows/{wf.Id}/run", null);
+        await stepStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var execs = (await client.GetFromJsonAsync<List<ExecutionResponseDto>>($"/api/workflows/{wf.Id}/executions"))!;
+        var runningExec = Assert.Single(execs);
+        Assert.Equal(ExecutionStatus.Running, runningExec.Status);
+
+        var cancelResp = await client.PostAsync($"/api/executions/{runningExec.Id}/cancel", null);
+        Assert.Equal(HttpStatusCode.Accepted, cancelResp.StatusCode);
+
+        var runResp = await runTask;
+        Assert.Equal(HttpStatusCode.OK, runResp.StatusCode);
+        var completedExec = (await runResp.Content.ReadFromJsonAsync<ExecutionResponseDto>())!;
+        Assert.Equal(ExecutionStatus.Cancelled, completedExec.Status);
+
+        var detail = (await client.GetFromJsonAsync<ExecutionDetailDto>($"/api/executions/{runningExec.Id}"))!;
+        Assert.Equal(ExecutionStatus.Cancelled, detail.Status);
+        Assert.Single(detail.StepLogs);
+        Assert.Equal(ExecutionStatus.Cancelled, detail.StepLogs[0].Status);
+    }
+
+    private sealed class BlockingTestActionHandler(TaskCompletionSource started) : FlowForge.Services.ExecutionEngine.IActionHandler
+    {
+        public ActionType ActionType => ActionType.WriteLog;
+
+        public async Task<FlowForge.Services.ExecutionEngine.ActionExecutionResult> ExecuteAsync(
+            string configJson,
+            CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+            return FlowForge.Services.ExecutionEngine.ActionExecutionResult.Succeeded("should-not-complete");
+        }
+    }
+
     private sealed class FlowForgeWebApplicationFactory : WebApplicationFactory<Program>, IAsyncDisposable
     {
         private readonly string _environment;
         private readonly int _smtpPort;
+        private readonly Action<IServiceCollection>? _extraServices;
         private readonly SqliteConnection _connection;
 
-        public FlowForgeWebApplicationFactory(string environment, int smtpPort)
+        public FlowForgeWebApplicationFactory(string environment, int smtpPort, Action<IServiceCollection>? extraServices = null)
         {
             _environment = environment;
             _smtpPort = smtpPort;
+            _extraServices = extraServices;
             _connection = new SqliteConnection("DataSource=:memory:");
             _connection.Open();
         }
@@ -313,6 +378,8 @@ public class ApiIntegrationTests
 
                 services.RemoveAll<IScheduleSyncService>();
                 services.AddSingleton(Mock.Of<IScheduleSyncService>());
+
+                _extraServices?.Invoke(services);
 
                 using var sp = services.BuildServiceProvider();
                 using var scope = sp.CreateScope();

@@ -8,7 +8,7 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
 - **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
 - **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
-- **Automated Verification & Packaging**: 92 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, JWT refresh/logout rotation, legacy plaintext migration, and execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI.
+- **Automated Verification & Packaging**: 97 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout rotation, legacy plaintext migration, and real HTTP execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI with a SQL Server 2022 service container.
 
 ---
 
@@ -130,10 +130,11 @@ sequenceDiagram
   - Rejects `Host`, `Content-Length`, `Transfer-Encoding`, and `Connection` headers; enforces at most 20 headers and a 4096-character header value limit (validated at step creation with `400 Bad Request` and re-checked at runtime).
   - Request body limited to 64 KB.
   - Response reading uses `HttpCompletionOption.ResponseHeadersRead` and reads at most 64 KB; `Output` records the status code, reason phrase, and up to 1000 characters of the response body (response headers are not persisted).
-- **Timeouts & Retry Classification**:
-  - 15-second per-request timeout using a `CancellationTokenSource` linked to the executor's 60-second token (executor cancellation rethrows `OperationCanceledException`; per-request timeout returns a retryable failure).
+- **Timeouts & Idempotent Retry Classification**:
+  - 15-second per-request timeout using a `CancellationTokenSource` linked to the executor's 60-second token (executor cancellation rethrows `OperationCanceledException`; per-request timeout is classified by method idempotency).
   - `2xx`: success.
-  - `408`, `429`, `5xx`, `HttpRequestException`, and per-request timeouts: retryable failure.
+  - `429` / `503`: always retryable (explicit pre-processing rejection).
+  - `408`, other `5xx`, `HttpRequestException`, and per-request timeouts: retryable for idempotent HTTP methods (`GET`, `PUT`, `DELETE`) or when the caller supplies an `Idempotency-Key` header; non-retryable for `POST`/`PATCH` without `Idempotency-Key` to prevent duplicate side effects.
   - `3xx`, other `4xx`, SSRF blocks, and invalid configuration: non-retryable failure.
 - **Data Privacy**: Request header values and request bodies are never written to application logs, `Output`, or `ErrorMessage`.
 
@@ -164,7 +165,7 @@ sequenceDiagram
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
 ### 6. Secret & Configuration Protection
-- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values and request bodies (`***`) in responses.
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values, request bodies, and sensitive URL query parameters (`key`, `token`, `secret`, `password`, `auth`, `sig`) as `***` in responses.
 - **Hashed Webhook Secrets & Legacy Migration**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
 - **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
 
@@ -287,6 +288,6 @@ dotnet test FlowForge.slnx
 Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
 
 ### CI/CD
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
-1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 87 unit and integration tests).
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main` with a SQL Server 2022 service container:
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 97 unit, HTTP integration, and real SQL Server + Hangfire tests).
 2. `docker build` to verify the multi-stage Linux container image.

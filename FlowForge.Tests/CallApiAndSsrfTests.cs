@@ -131,6 +131,40 @@ public class CallApiAndSsrfTests
         Assert.DoesNotContain(secretBody, result.ErrorMessage ?? string.Empty);
     }
 
+    [Fact]
+    public async Task CallApiActionHandler_PostWithoutIdempotencyKey_DoesNotRetry500OrTimeout()
+    {
+        var serverErrorHandler = CreateHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        var timeoutHandler = CreateHandler((_, _) => throw new TaskCanceledException("Timed out"));
+
+        const string postConfig = "{\"url\":\"https://example.com/orders\",\"method\":\"POST\",\"body\":\"{\\\"amount\\\":10}\"}";
+
+        var serverErrorResult = await serverErrorHandler.ExecuteAsync(postConfig);
+        var timeoutResult = await timeoutHandler.ExecuteAsync(postConfig);
+
+        Assert.False(serverErrorResult.Success);
+        Assert.False(serverErrorResult.IsRetryable);
+        Assert.False(timeoutResult.Success);
+        Assert.False(timeoutResult.IsRetryable);
+    }
+
+    [Fact]
+    public async Task CallApiActionHandler_PostWithIdempotencyKeyOr429_Retries()
+    {
+        var serverErrorHandler = CreateHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        var rateLimitedHandler = CreateHandler(_ => new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+
+        var withKey = await serverErrorHandler.ExecuteAsync(
+            "{\"url\":\"https://example.com/orders\",\"method\":\"POST\",\"headers\":{\"Idempotency-Key\":\"order-123\"}}");
+        var rateLimited = await rateLimitedHandler.ExecuteAsync(
+            "{\"url\":\"https://example.com/orders\",\"method\":\"POST\"}");
+
+        Assert.False(withKey.Success);
+        Assert.True(withKey.IsRetryable);
+        Assert.False(rateLimited.Success);
+        Assert.True(rateLimited.IsRetryable);
+    }
+
     private static CallApiActionHandler CreateHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) =>
         CreateHandler((req, _) => Task.FromResult(responder(req)));
 
