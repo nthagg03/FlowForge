@@ -35,7 +35,6 @@ services:
       Jwt__ExpirationMinutes: "${JWT_EXPIRATION_MINUTES:-60}"
       SeedAdmin__Email: "${SEED_ADMIN_EMAIL:-admin@flowforge.local}"
       SeedAdmin__Password: "${SEED_ADMIN_PASSWORD:-}"
-      DataProtection__KeyDirectory: "/app/keys"
       Smtp__Host: "${SMTP_HOST:-}"
       Smtp__Port: "${SMTP_PORT:-587}"
       Smtp__UseSsl: "${SMTP_USE_SSL:-true}"
@@ -44,9 +43,6 @@ services:
       Smtp__Password: "${SMTP_PASSWORD:-}"
     ports:
       - "${API_PORT:-8080}:8080"
-    volumes:
-      - dataprotection-keys:/app/keys
 
 volumes:
   sqlserver-data:
-  dataprotection-keys:

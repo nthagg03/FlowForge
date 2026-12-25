@@ -8,8 +8,24 @@ on:
 
 jobs:
   build-and-test:
-    name: Build & Test (.NET 10)
+    name: Build & Test (.NET 10 + SQL Server + Hangfire)
     runs-on: ubuntu-latest
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "CiSqlPassword!2026"
+          MSSQL_PID: "Express"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CiSqlPassword!2026' -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 20s
 
     steps:
       - name: Checkout
@@ -26,7 +42,9 @@ jobs:
       - name: Build (Release)
         run: dotnet build FlowForge.slnx -c Release --no-restore
 
-      - name: Run Unit & Integration Tests
+      - name: Run Unit & Real SQL Server/Hangfire Integration Tests
+        env:
+          FLOWFORGE_SQLSERVER_TEST_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=CiSqlPassword!2026;TrustServerCertificate=True;"
         run: dotnet test FlowForge.slnx -c Release --no-build --verbosity normal
 
   docker-build:

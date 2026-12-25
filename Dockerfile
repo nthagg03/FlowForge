@@ -12,13 +12,10 @@ RUN dotnet publish FlowForge.csproj -c Release -o /app/publish --no-restore /p:U
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
-RUN mkdir -p /app/keys && chown -R $APP_UID:$APP_UID /app/keys
-
 COPY --from=build /app/publish ./
 
 USER $APP_UID
 ENV ASPNETCORE_URLS=http://+:8080
-ENV DataProtection__KeyDirectory=/app/keys
 EXPOSE 8080
 
 ENTRYPOINT ["dotnet", "FlowForge.dll"]
