@@ -9,12 +9,16 @@ using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace FlowForge.Tests;
 
 public class AuthAndWebhookTests
 {
+    private static AuthService CreateAuthService(IUserRepository userRepo, IJwtTokenService jwtService) =>
+        new(userRepo, jwtService, Options.Create(new JwtOptions()), TimeProvider.System);
+
     [Fact]
     public async Task AuthService_RegisterAsync_CreatesUserRoleWithNormalizedEmailAndBCryptHash()
     {
@@ -30,7 +34,7 @@ public class AuthAndWebhookTests
             .Setup(j => j.GenerateToken(It.IsAny<User>()))
             .Returns(("jwt-token", DateTime.UtcNow.AddHours(1)));
 
-        var sut = new AuthService(userRepo.Object, jwtService.Object);
+        var sut = CreateAuthService(userRepo.Object, jwtService.Object);
         var result = await sut.RegisterAsync(new RegisterDto { Email = "  Alice@Example.com ", Password = "Password@123" });
 
         Assert.NotNull(saved);
@@ -38,6 +42,7 @@ public class AuthAndWebhookTests
         Assert.Equal(UserRole.User, saved.Role);
         Assert.True(BCrypt.Net.BCrypt.Verify("Password@123", saved.PasswordHash));
         Assert.Equal("jwt-token", result.AccessToken);
+        Assert.False(string.IsNullOrWhiteSpace(result.RefreshToken));
     }
 
     [Fact]
@@ -46,7 +51,7 @@ public class AuthAndWebhookTests
         var userRepo = new Mock<IUserRepository>();
         userRepo.Setup(r => r.EmailExistsAsync("alice@example.com")).ReturnsAsync(true);
 
-        var sut = new AuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
+        var sut = CreateAuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
 
         await Assert.ThrowsAsync<ConflictException>(() =>
             sut.RegisterAsync(new RegisterDto { Email = "alice@example.com", Password = "Password@123" }));
@@ -59,7 +64,7 @@ public class AuthAndWebhookTests
         var user = new User("alice@example.com", BCrypt.Net.BCrypt.HashPassword("Correct@123"));
         userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(user);
 
-        var sut = new AuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
+        var sut = CreateAuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
 
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
             sut.LoginAsync(new LoginDto { Email = "alice@example.com", Password = "WrongPassword" }));
@@ -72,10 +77,26 @@ public class AuthAndWebhookTests
         var lockedUser = new User("legacy-admin@flowforge.local", "!LOCKED_MIGRATED_ACCOUNT!", UserRole.Admin);
         userRepo.Setup(r => r.GetByEmailAsync("legacy-admin@flowforge.local")).ReturnsAsync(lockedUser);
 
-        var sut = new AuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
+        var sut = CreateAuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
 
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
             sut.LoginAsync(new LoginDto { Email = "legacy-admin@flowforge.local", Password = "any-password" }));
+    }
+
+    [Fact]
+    public async Task AuthService_RefreshAsync_RevokedToken_ThrowsUnauthorizedException()
+    {
+        var userRepo = new Mock<IUserRepository>();
+        var revoked = new RefreshToken(1, "hash", DateTime.UtcNow.AddDays(1), DateTime.UtcNow)
+        {
+            RevokedAtUtc = DateTime.UtcNow.AddMinutes(-1)
+        };
+        userRepo.Setup(r => r.GetRefreshTokenByHashAsync(It.IsAny<string>())).ReturnsAsync(revoked);
+
+        var sut = CreateAuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
+
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            sut.RefreshAsync(new RefreshTokenRequestDto { RefreshToken = "12345678901234567890" }));
     }
 
     [Theory]
@@ -139,6 +160,32 @@ public class AuthAndWebhookTests
         jobClient.Verify(c => c.Create(
             It.Is<Job>(j => j.Type == typeof(IWorkflowJobRunner) && j.Method.Name == nameof(IWorkflowJobRunner.RunWebhookWorkflowAsync)),
             It.IsAny<EnqueuedState>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task WebhookService_TriggerAsync_HashedSecretAndActiveWorkflow_EnqueuesHangfireJob()
+    {
+        var hashedConfig = $"{{\"secretHash\":\"{BCrypt.Net.BCrypt.HashPassword("hashed-secret")}\"}}";
+        var workflow = new Workflow("Webhook Flow", userId: 1)
+        {
+            Id = 10,
+            Status = WorkflowStatus.Active,
+            Steps = [new Step(10, 0, "{\"message\":\"ok\"}", ActionType.WriteLog) { Id = 1 }]
+        };
+        var trigger = new Trigger(10, hashedConfig, TriggerType.Webhook) { Id = 2, Workflow = workflow };
+
+        var triggerRepo = new Mock<ITriggerRepository>();
+        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(2)).ReturnsAsync(trigger);
+
+        var jobClient = new Mock<IBackgroundJobClient>();
+        jobClient.Setup(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-99");
+
+        var sut = new WebhookService(triggerRepo.Object, jobClient.Object, NullLogger<WebhookService>.Instance);
+
+        var response = await sut.TriggerAsync(2, "hashed-secret");
+
+        Assert.Equal("job-99", response.JobId);
+        Assert.Equal("Enqueued", response.Status);
     }
 
     private static Trigger CreateWebhookTrigger(WorkflowStatus status)

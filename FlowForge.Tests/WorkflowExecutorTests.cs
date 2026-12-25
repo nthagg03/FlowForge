@@ -1,8 +1,10 @@
+using System.Security.Cryptography;
 using FlowForge.Exceptions;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.ExecutionEngine;
+using FlowForge.Services.Security;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -13,10 +15,16 @@ public class WorkflowExecutorTests
     private readonly Mock<IWorkflowRepository> _workflowRepo = new();
     private readonly Mock<IExecutionRepository> _executionRepo = new();
     private readonly Mock<IActionHandlerResolver> _handlerResolver = new();
+    private readonly Mock<IConfigProtectionService> _configProtection = new();
+    private readonly ExecutionCancellationRegistry _cancellationRegistry = new();
     private readonly List<StepExecutionLog> _createdLogs = [];
 
     private WorkflowExecutor CreateSut()
     {
+        _configProtection
+            .Setup(p => p.Unprotect(It.IsAny<string>()))
+            .Returns((string s) => s);
+
         _executionRepo
             .Setup(r => r.CreateExecutionAsync(It.IsAny<WorkflowExecution>()))
             .ReturnsAsync((WorkflowExecution e) => { e.Id = 100; return e; });
@@ -38,6 +46,8 @@ public class WorkflowExecutorTests
             _workflowRepo.Object,
             _executionRepo.Object,
             _handlerResolver.Object,
+            _configProtection.Object,
+            _cancellationRegistry,
             NullLogger<WorkflowExecutor>.Instance,
             TimeProvider.System);
     }
@@ -218,5 +228,74 @@ public class WorkflowExecutorTests
         Assert.Equal(ExecutionStatus.Failed, execution.Status);
         Assert.Equal(ExecutionStatus.Failed, _createdLogs[0].Status);
         Assert.Equal(1, _createdLogs[0].AttemptCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_UnreadableEncryptedConfig_MarksNonRetryableFailedWithoutCallingHandler()
+    {
+        var step = new Step(1, 0, "enc:v1:corrupted", ActionType.CallApi) { Id = 1 };
+        _workflowRepo.Setup(r => r.GetWorkflowWithStepsAsync(1)).ReturnsAsync(CreateActiveWorkflow(step));
+
+        var handler = new Mock<IActionHandler>();
+        _handlerResolver.Setup(r => r.GetHandler(ActionType.CallApi)).Returns(handler.Object);
+
+        var sut = CreateSut();
+        _configProtection.Setup(p => p.Unprotect("enc:v1:corrupted")).Throws(new CryptographicException("bad key"));
+
+        var execution = await sut.ExecuteAsync(1, TriggerType.Manual);
+
+        Assert.Equal(ExecutionStatus.Failed, execution.Status);
+        Assert.Equal(1, _createdLogs[0].AttemptCount);
+        Assert.Contains("decrypted", _createdLogs[0].ErrorMessage);
+        handler.Verify(h => h.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LongErrorMessage_TruncatesTo4000Characters()
+    {
+        var step = new Step(1, 0, "{}", ActionType.WriteLog) { Id = 1 };
+        _workflowRepo.Setup(r => r.GetWorkflowWithStepsAsync(1)).ReturnsAsync(CreateActiveWorkflow(step));
+
+        var handler = new Mock<IActionHandler>();
+        handler
+            .Setup(h => h.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ActionExecutionResult.Failed(new string('e', 5000), isRetryable: false));
+        _handlerResolver.Setup(r => r.GetHandler(ActionType.WriteLog)).Returns(handler.Object);
+
+        var execution = await CreateSut().ExecuteAsync(1, TriggerType.Manual);
+
+        Assert.Equal(ExecutionStatus.Failed, execution.Status);
+        Assert.Equal(4000, _createdLogs[0].ErrorMessage?.Length);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CancelledViaRegistry_MarksStepAndExecutionCancelled()
+    {
+        var step1 = new Step(1, 0, "{}", ActionType.CallApi) { Id = 1 };
+        var step2 = new Step(1, 1, "{}", ActionType.WriteLog) { Id = 2 };
+        _workflowRepo.Setup(r => r.GetWorkflowWithStepsAsync(1)).ReturnsAsync(CreateActiveWorkflow(step1, step2));
+
+        var started = new TaskCompletionSource();
+        var handler = new Mock<IActionHandler>();
+        handler
+            .Setup(h => h.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, CancellationToken ct) =>
+            {
+                started.SetResult();
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                return ActionExecutionResult.Succeeded("never");
+            });
+        _handlerResolver.Setup(r => r.GetHandler(ActionType.CallApi)).Returns(handler.Object);
+
+        var runTask = CreateSut().ExecuteAsync(1, TriggerType.Manual);
+        await started.Task;
+        Assert.True(_cancellationRegistry.TryCancel(100));
+
+        var execution = await runTask;
+
+        Assert.Equal(ExecutionStatus.Cancelled, execution.Status);
+        Assert.Single(_createdLogs);
+        Assert.Equal(ExecutionStatus.Cancelled, _createdLogs[0].Status);
+        Assert.False(_cancellationRegistry.TryCancel(100));
     }
 }

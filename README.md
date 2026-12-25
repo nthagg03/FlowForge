@@ -1,16 +1,73 @@
 # FlowForge
 
-FlowForge is a workflow automation platform built with ASP.NET Core Web API (.NET 10), Entity Framework Core, and SQL Server Express.
+[![CI](https://github.com/nthagg03/FlowForge/actions/workflows/ci.yml/badge.svg)](https://github.com/nthagg03/FlowForge/actions/workflows/ci.yml)
+
+FlowForge is a backend workflow automation platform built with **ASP.NET Core Web API (.NET 10)**, **Entity Framework Core**, **SQL Server**, **Hangfire**, and **JWT Authentication**. Users define multi-step workflows triggered manually, on cron schedules, or via authenticated webhooks, with retryable execution tracking and SSRF-hardened outbound HTTP actions.
+
+### Highlights
+- **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
+- **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
+- **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
+- **Automated Verification & Packaging**: 92 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, JWT refresh/logout rotation, legacy plaintext migration, and execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI.
 
 ---
 
 ## Architecture Overview
 
-FlowForge follows a clean layered architecture:
+```mermaid
+flowchart LR
+    Client["Client / REST API"] -->|JWT Bearer| Controllers
+    WebhookCaller["External Webhook"] -->|X-Webhook-Secret| Webhooks["WebhooksController"]
+    HangfireCron["Hangfire Cron Scheduler"] --> JobRunner["WorkflowJobRunner"]
+
+    subgraph API ["ASP.NET Core Web API (.NET 10)"]
+        Controllers["Controllers (Auth, Workflows, Steps, Triggers, Executions)"]
+        Webhooks --> WebhookSvc["WebhookService"]
+        Controllers --> Services["Services (Workflow, Step, Trigger, Auth)"]
+        Services --> ConfigProt["ConfigProtectionService (Data Protection + BCrypt)"]
+        Services --> Sync["HangfireScheduleSyncService"]
+        WebhookSvc --> HangfireQueue["Hangfire Background Queue"]
+        HangfireQueue --> JobRunner
+        Controllers --> Executor["WorkflowExecutor"]
+        JobRunner --> Executor
+        Executor --> Resolver["ActionHandlerResolver"]
+        Resolver --> WriteLog["WriteLogActionHandler"]
+        Resolver --> CallApi["CallApiActionHandler (SSRF ConnectCallback)"]
+        Resolver --> SendEmail["SendEmailActionHandler (MailKit SMTP)"]
+        Services --> Repos["Repositories (EF Core)"]
+        Executor --> Repos
+    end
+
+    Repos --> SqlServer[("SQL Server (Domain Tables + Hangfire)")]
+    Sync --> SqlServer
 ```
-Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express)
-                      |
-                ExecutionEngine
+
+### Execution Flow (`Trigger -> Engine -> Handlers -> Log`)
+
+```mermaid
+sequenceDiagram
+    participant T as Trigger (Manual / Webhook / Cron)
+    participant E as WorkflowExecutor
+    participant P as ConfigProtectionService
+    participant H as IActionHandler (WriteLog / CallApi / SendEmail)
+    participant DB as SQL Server
+
+    T->>E: ExecuteAsync(workflowId, triggerType)
+    E->>DB: Pre-flight check (Exists, Active, has Steps)
+    E->>DB: Create WorkflowExecution (Running)
+    loop Each Step ordered by Order ASC
+        E->>DB: Create StepExecutionLog (Running)
+        E->>P: Unprotect(step.ConfigJson)
+        loop Up to 3 attempts (backoff 1s, 2s if IsRetryable)
+            E->>H: ExecuteAsync(decryptedConfig, ct)
+            H-->>E: ActionExecutionResult (Success / Failed + IsRetryable)
+        end
+        E->>DB: Update StepExecutionLog (Success / Failed, AttemptCount, Output/Error)
+        alt Step Failed
+            Note over E: Stop immediately; remaining steps do not run
+        end
+    end
+    E->>DB: finally -> Finalize WorkflowExecution (Success / Failed, CompletedAt)
 ```
 
 - **Controllers**: Thin HTTP controllers that perform request binding and status code mapping.
@@ -29,6 +86,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `IAuthService` / `AuthService`: User registration (`BCrypt.Net-Next` password hashing, always `UserRole.User`) and login.
   - `IJwtTokenService` / `JwtTokenService`: Generates HMAC-SHA256 JWT Bearer access tokens (`sub`, `email`, `role`).
   - `ICurrentUserService` / `CurrentUserService`: Resolves authenticated `UserId`, `Email`, and `IsAdmin` from JWT claims.
+- **Services/Security**: Configuration protection at rest (`IConfigProtectionService` / `ConfigProtectionService`) encrypting `Step.ConfigJson` via ASP.NET Core Data Protection, BCrypt-hashing webhook secrets, and redacting secrets in API responses.
 - **Infrastructure**: Centralized exception handling (`GlobalExceptionHandler`) implementing `IExceptionHandler` and outputting standard RFC 9457 `ProblemDetails`.
 
 ---
@@ -36,7 +94,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 ## Key Features & Design Decisions
 
 ### 1. Centralized Error Handling (`GlobalExceptionHandler`)
-- Custom domain exceptions (`NotFoundException`, `ConflictException`, `BadRequestException`) are mapped to HTTP status codes `404`, `409`, and `400` respectively.
+- Custom domain exceptions (`NotFoundException`, `ConflictException`, `BadRequestException`, `UnauthorizedException`, `ForbiddenException`) are mapped to HTTP status codes `404`, `409`, `400`, `401`, and `403` respectively.
 - All errors are formatted as RFC 9457 `ProblemDetails` for consistency.
 - Step order uniqueness collisions (SQL Server error 2601/2627) and foreign key deletion violations (SQL Server error 547) inherit from `ConflictException` and return `409 Conflict`.
 - Unhandled or unexpected exceptions return `500 Internal Server Error` with a generic message to prevent leaking internal stack traces.
@@ -79,10 +137,13 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `3xx`, other `4xx`, SSRF blocks, and invalid configuration: non-retryable failure.
 - **Data Privacy**: Request header values and request bodies are never written to application logs, `Output`, or `ErrorMessage`.
 
-### 4. Automation (Hangfire Background Jobs & Webhooks)
+### 4. Automation (Hangfire Background Jobs, Webhooks & SMTP)
 - **Webhook Triggers (`POST /api/webhooks/{triggerId}`)**:
-  - Public endpoint authenticated via the `X-Webhook-Secret` header compared in constant time (`CryptographicOperations.FixedTimeEquals` over SHA-256 hashes) against the trigger's configured `secret`.
+  - Public endpoint authenticated via the `X-Webhook-Secret` header verified against the BCrypt-hashed `secretHash` stored in the trigger's `ConfigJson`.
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
+- **Real SMTP Delivery (`SendEmailActionHandler`)**:
+  - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
+  - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries explicit transient 4xx SMTP rejections and TCP connect failures (`SocketException`), while **not** auto-retrying uncertain timeouts or mid-stream I/O drops to prevent duplicate email delivery.
 - **Schedule Triggers (Cron)**:
   - Backed by Hangfire with SQL Server storage (`DefaultConnection`) and Hangfire Dashboard at `/hangfire` (local requests only by default).
   - Recurring jobs (`schedule-trigger-{triggerId}`) are automatically registered, updated, or removed whenever a trigger or workflow is created, edited, activated/deactivated, or deleted, and reconciled on startup.
@@ -92,7 +153,8 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 ### 5. Authentication & Ownership Authorization (JWT + BCrypt)
 - **JWT Bearer Authentication**:
   - `POST /api/auth/register` hashes passwords with BCrypt (`BCrypt.Net-Next`) and always creates accounts with `UserRole.User`.
-  - `POST /api/auth/login` verifies credentials and returns a signed HMAC-SHA256 JWT access token (60-minute expiry by default).
+  - `POST /api/auth/login` verifies credentials and returns a signed HMAC-SHA256 JWT access token (60-minute expiry) plus a 7-day refresh token stored as a SHA-256 hash in SQL Server (`RefreshTokens`).
+  - `POST /api/auth/refresh` rotates refresh tokens (revoking the old token and issuing a new pair); `POST /api/auth/logout` revokes the refresh token.
   - An initial `Admin` account is seeded automatically at startup when `SeedAdmin:Email` and `SeedAdmin:Password` are configured.
 - **Ownership & Role-Based Access**:
   - Workflows belong to a `User` via foreign key `UserId` (`Users.Id`). `CreateWorkflowDto` no longer accepts `CreatedBy`; ownership is taken directly from the authenticated JWT.
@@ -101,9 +163,10 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
   - `POST /api/webhooks/{triggerId}` remains public (`[AllowAnonymous]`) and authenticates callers via `X-Webhook-Secret`.
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
-### 6. Current Security Limitations
-- **`ConfigJson` Storage**: Step and trigger `ConfigJson` is currently stored as plaintext in SQL Server. Do **not** store secrets, API keys, or credentials in `ConfigJson` yet.
-- **Secrets Management**: `Jwt:Key` and `SeedAdmin` credentials must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
+### 6. Secret & Configuration Protection
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values and request bodies (`***`) in responses.
+- **Hashed Webhook Secrets & Legacy Migration**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
+- **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
 
 ---
 
@@ -112,8 +175,10 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 ### Auth
 | Method | Route | Description |
 |---|---|---|
-| `POST` | `/api/auth/register` | Register a new `User` account (BCrypt password hash) and return JWT (`201 Created`) |
-| `POST` | `/api/auth/login` | Authenticate with email/password and return JWT (`200 OK`) |
+| `POST` | `/api/auth/register` | Register a new `User` account (BCrypt password hash) and return JWT + refresh token (`201 Created`) |
+| `POST` | `/api/auth/login` | Authenticate with email/password and return JWT + refresh token (`200 OK`) |
+| `POST` | `/api/auth/refresh` | Rotate a valid refresh token for a new JWT + refresh token (`200 OK`) |
+| `POST` | `/api/auth/logout` | Revoke a refresh token (`[Authorize]`, `204 No Content`) |
 | `GET` | `/api/auth/me` | Return current authenticated user claims (`[Authorize]`) |
 
 ### Workflows (`[Authorize]`)
@@ -126,7 +191,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `DELETE` | `/api/workflows/{id}` | Delete workflow and cascade-delete steps & triggers |
 | `POST` | `/api/workflows/{id}/run` | Execute workflow synchronously (`TriggerType.Manual`) |
 
-### Steps
+### Steps (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/workflows/{workflowId}/steps` | Add a step to a workflow |
@@ -135,7 +200,7 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order |
 | `DELETE` | `/api/workflows/{workflowId}/steps/{id}` | Delete step (prevents deletion if execution logs exist -> `409 Conflict`) |
 
-### Triggers
+### Triggers (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/workflows/{workflowId}/triggers` | Add a trigger to a workflow (`0 = Schedule`, `1 = Webhook`, `2 = Manual`) |
@@ -144,23 +209,42 @@ Controllers  -->  Services  -->  Repositories  -->  Database (SQL Server Express
 | `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration |
 | `DELETE` | `/api/workflows/{workflowId}/triggers/{id}` | Delete trigger |
 
-### Webhooks & Dashboard
+### Webhooks, Health & Dashboard
 | Method | Route | Description |
 |---|---|---|
 | `POST` | `/api/webhooks/{triggerId}` | Public webhook trigger authenticated via `X-Webhook-Secret` header (`202 Accepted`, enqueued in Hangfire) |
-| `GET` | `/hangfire` | Hangfire Dashboard for inspecting recurring jobs and background executions (local requests only) |
+| `GET` | `/health` | Health check endpoint (`200 Healthy`) |
+| `GET` | `/hangfire` | Hangfire Dashboard (enabled only in `Development`, local requests only) |
 
-### Executions
+### Executions (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
 | `GET` | `/api/workflows/{workflowId}/executions` | Get paginated executions for a workflow (newest first, `page` & `pageSize`) |
-| `GET` | `/api/executions/{id}` | Get execution details with chronological step logs |
+| `GET` | `/api/executions/{id}` | Get execution details with chronological step logs (`0 = Running`, `1 = Success`, `2 = Failed`, `3 = Cancelled`) |
+| `POST` | `/api/executions/{id}/cancel` | Request cancellation of an active `Running` execution (`202 Accepted`; `409` if not running) |
 
 ---
 
 ## Getting Started
 
-### Prerequisites
+### Option A: Run with Docker Compose (Recommended)
+1. Copy the environment template and set strong credentials:
+```bash
+cp .env.example .env
+```
+2. Start SQL Server 2022 and the FlowForge API (auto-applies EF Core migrations and persists Data Protection keys in a Docker volume):
+```bash
+docker compose up --build
+```
+3. Verify the API is healthy:
+```bash
+curl http://localhost:8080/health
+```
+*(In `Production` mode, `/hangfire` and `/openapi/v1.json` are disabled by default. Set `ASPNETCORE_ENVIRONMENT=Development` in `.env` to inspect the Hangfire Dashboard locally.)*
+
+### Option B: Run Locally (.NET 10 + SQL Server Express)
+
+#### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/)
 - SQL Server Express / LocalDB
 
@@ -170,6 +254,11 @@ Update the database connection string in `appsettings.json` if needed, then conf
 dotnet user-secrets set "Jwt:Key" "your-strong-signing-key-at-least-32-characters"
 dotnet user-secrets set "SeedAdmin:Email" "admin@flowforge.local"
 dotnet user-secrets set "SeedAdmin:Password" "Admin@123456"
+# Optional SMTP settings for SendEmail action
+dotnet user-secrets set "Smtp:Host" "smtp.example.com"
+dotnet user-secrets set "Smtp:From" "noreply@example.com"
+dotnet user-secrets set "Smtp:Username" "smtp-user"
+dotnet user-secrets set "Smtp:Password" "smtp-password"
 ```
 ```json
 {
@@ -189,10 +278,15 @@ dotnet ef database update
 dotnet run
 ```
 
-### Run Unit Tests
+### Run Unit & Integration Tests
 ```bash
 dotnet test FlowForge.slnx
 ```
 
 ### Testing the Endpoints
-Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider. The file covers all execution engine scenarios, happy paths, and edge cases.
+Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
+
+### CI/CD
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 87 unit and integration tests).
+2. `docker build` to verify the multi-stage Linux container image.

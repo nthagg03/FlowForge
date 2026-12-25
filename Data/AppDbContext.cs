@@ -1,19 +1,22 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using FlowForge.Models.Entities;
 
 
 namespace FlowForge.Data;
 
-public class AppDbContext : DbContext
+public class AppDbContext : DbContext, IDataProtectionKeyContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) {}
 
     public DbSet<User> Users { get; set; }
+    public DbSet<RefreshToken> RefreshTokens { get; set; }
     public DbSet<Workflow> Workflows {get; set;}
     public DbSet<Trigger> Triggers {get; set;}
     public DbSet<Step> Steps {get; set;}
     public DbSet<WorkflowExecution> WorkflowExecutions {get; set;}
     public DbSet<StepExecutionLog> StepExecutionLogs {get; set;}
+    public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -35,6 +38,20 @@ public class AppDbContext : DbContext
             .HasMany(user => user.Workflows)
             .WithOne(workflow => workflow.User)
             .HasForeignKey(workflow => workflow.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<RefreshToken>()
+            .HasIndex(token => token.TokenHash)
+            .IsUnique();
+
+        modelBuilder.Entity<RefreshToken>()
+            .Property(token => token.TokenHash)
+            .HasMaxLength(64);
+
+        modelBuilder.Entity<RefreshToken>()
+            .HasOne(token => token.User)
+            .WithMany()
+            .HasForeignKey(token => token.UserId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<Workflow>()

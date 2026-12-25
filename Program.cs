@@ -2,6 +2,7 @@ using System.Text;
 using FlowForge.Data;
 using FlowForge.Infrastructure;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using FlowForge.Repositories;
@@ -11,6 +12,7 @@ using FlowForge.Services.Auth;
 using FlowForge.Services.Automation;
 using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Interfaces;
+using FlowForge.Services.Security;
 using Hangfire;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -24,12 +26,22 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
 
 // Hangfire background job processing backed by SQL Server
-builder.Services.AddHangfire(config => config
-    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-    .UseSimpleAssemblyNameTypeSerializer()
-    .UseRecommendedSerializerSettings()
-    .UseSqlServerStorage(connectionString));
-builder.Services.AddHangfireServer();
+var hangfireEnabled = builder.Configuration.GetValue("Hangfire:Enabled", true);
+if (hangfireEnabled)
+{
+    builder.Services.AddHangfire(config => config
+        .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+        .UseSimpleAssemblyNameTypeSerializer()
+        .UseRecommendedSerializerSettings()
+        .UseSqlServerStorage(connectionString));
+    builder.Services.AddHangfireServer();
+}
+
+// Data Protection for encrypting Step ConfigJson at rest — keys persisted durably in SQL Server
+builder.Services.AddDataProtection()
+    .SetApplicationName("FlowForge")
+    .PersistKeysToDbContext<AppDbContext>();
+builder.Services.AddSingleton<IConfigProtectionService, ConfigProtectionService>();
 
 // Repositories
 builder.Services.AddScoped<IUserRepository, UserRepository>();
@@ -93,22 +105,35 @@ builder.Services.AddHttpClient(CallApiActionHandler.HttpClientName, client =>
     PooledConnectionLifetime = TimeSpan.FromMinutes(2)
 });
 
+// Outbound SMTP email sender (MailKit)
+builder.Services.Configure<SmtpOptions>(builder.Configuration.GetSection(SmtpOptions.SectionName));
+builder.Services.AddSingleton<IEmailSender, MailKitEmailSender>();
+
 // Action handlers (singleton — stateless, no DB access)
 builder.Services.AddSingleton<IActionHandler, WriteLogActionHandler>();
 builder.Services.AddSingleton<IActionHandler, SendEmailActionHandler>();
 builder.Services.AddSingleton<IActionHandler, CallApiActionHandler>();
 builder.Services.AddSingleton<IActionHandlerResolver, ActionHandlerResolver>();
+builder.Services.AddSingleton<IExecutionCancellationRegistry, ExecutionCancellationRegistry>();
 
 // TimeProvider — use system clock; can be replaced in tests
 builder.Services.AddSingleton(TimeProvider.System);
 
-// Error handling
+// Error handling & health checks
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
+builder.Services.AddHealthChecks();
 
 builder.Services.AddControllers();
 
 var app = builder.Build();
+
+// Optional automatic migration on startup (enabled in Docker Compose via Database__AutoMigrate=true)
+if (app.Configuration.GetValue<bool>("Database:AutoMigrate"))
+{
+    using var scope = app.Services.CreateScope();
+    scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
+}
 
 // Eagerly resolve ActionHandlerResolver to detect duplicate registrations at startup.
 app.Services.GetRequiredService<IActionHandlerResolver>();
@@ -116,14 +141,20 @@ app.Services.GetRequiredService<IActionHandlerResolver>();
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
-    // Hangfire Dashboard (Development local requests only)
-    app.UseHangfireDashboard("/hangfire");
+    if (hangfireEnabled)
+    {
+        // Hangfire Dashboard (Development local requests only)
+        app.UseHangfireDashboard("/hangfire");
+    }
 }
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
+app.MapHealthChecks("/health");
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }

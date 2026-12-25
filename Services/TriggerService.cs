@@ -6,6 +6,7 @@ using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Auth;
 using FlowForge.Services.Automation;
 using FlowForge.Services.Interfaces;
+using FlowForge.Services.Security;
 
 namespace FlowForge.Services;
 
@@ -15,17 +16,20 @@ public class TriggerService : ITriggerService
     private readonly ITriggerRepository _triggerRepository;
     private readonly IScheduleSyncService _scheduleSyncService;
     private readonly ICurrentUserService _currentUserService;
+    private readonly IConfigProtectionService _configProtection;
 
     public TriggerService(
         IWorkflowRepository workflowRepository,
         ITriggerRepository triggerRepository,
         IScheduleSyncService scheduleSyncService,
-        ICurrentUserService currentUserService)
+        ICurrentUserService currentUserService,
+        IConfigProtectionService configProtection)
     {
         _workflowRepository = workflowRepository;
         _triggerRepository = triggerRepository;
         _scheduleSyncService = scheduleSyncService;
         _currentUserService = currentUserService;
+        _configProtection = configProtection;
     }
 
     public async Task<List<Trigger>> GetTriggersByWorkflowIdAsync(int workflowId)
@@ -45,7 +49,11 @@ public class TriggerService : ITriggerService
         ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
         var workflow = await GetAccessibleWorkflowOrThrowAsync(workflowId);
 
-        var trigger = new Trigger(workflowId, triggerDto.ConfigJson, triggerDto.TriggerType);
+        var storedConfig = triggerDto.TriggerType == TriggerType.Webhook
+            ? _configProtection.HashWebhookTriggerConfig(triggerDto.ConfigJson)
+            : triggerDto.ConfigJson;
+
+        var trigger = new Trigger(workflowId, storedConfig, triggerDto.TriggerType);
         var created = await _triggerRepository.CreateTriggerAsync(trigger);
         _scheduleSyncService.SyncTrigger(created, workflow.Status);
 
@@ -64,7 +72,9 @@ public class TriggerService : ITriggerService
         }
 
         trigger.TriggerType = triggerDto.TriggerType;
-        trigger.ConfigJson = triggerDto.ConfigJson;
+        trigger.ConfigJson = triggerDto.TriggerType == TriggerType.Webhook
+            ? _configProtection.HashWebhookTriggerConfig(triggerDto.ConfigJson)
+            : triggerDto.ConfigJson;
 
         var updated = await _triggerRepository.UpdateTriggerAsync(trigger);
         _scheduleSyncService.SyncTrigger(updated, workflow.Status);

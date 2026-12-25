@@ -35,9 +35,7 @@ public class WebhookService : IWebhookService
             throw new BadRequestException($"Trigger {triggerId} is not a Webhook trigger.");
         }
 
-        if (!TryExtractSecret(trigger.ConfigJson, out var expectedSecret) ||
-            string.IsNullOrEmpty(providedSecret) ||
-            !FixedTimeEquals(expectedSecret, providedSecret))
+        if (string.IsNullOrEmpty(providedSecret) || !VerifySecret(trigger.ConfigJson, providedSecret))
         {
             _logger.LogWarning("Rejected webhook invocation for trigger {TriggerId}: invalid secret.", triggerId);
             throw new UnauthorizedException("Invalid webhook secret.");
@@ -73,27 +71,34 @@ public class WebhookService : IWebhookService
         };
     }
 
-    private static bool TryExtractSecret(string configJson, out string secret)
+    private static bool VerifySecret(string configJson, string providedSecret)
     {
-        secret = string.Empty;
         try
         {
             using var document = JsonDocument.Parse(configJson);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("secret", out var secretProperty) ||
-                secretProperty.ValueKind != JsonValueKind.String)
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return false;
             }
 
-            var value = secretProperty.GetString();
-            if (string.IsNullOrWhiteSpace(value))
+            if (document.RootElement.TryGetProperty("secretHash", out var hashProperty) &&
+                hashProperty.ValueKind == JsonValueKind.String)
             {
-                return false;
+                var hash = hashProperty.GetString();
+                return !string.IsNullOrEmpty(hash) &&
+                    hash.StartsWith("$2", StringComparison.Ordinal) &&
+                    BCrypt.Net.BCrypt.Verify(providedSecret, hash);
             }
 
-            secret = value;
-            return true;
+            // Backwards compatibility for pre-hashed webhook triggers already in DB.
+            if (document.RootElement.TryGetProperty("secret", out var secretProperty) &&
+                secretProperty.ValueKind == JsonValueKind.String)
+            {
+                var expected = secretProperty.GetString();
+                return !string.IsNullOrWhiteSpace(expected) && FixedTimeEquals(expected, providedSecret);
+            }
+
+            return false;
         }
         catch (JsonException)
         {

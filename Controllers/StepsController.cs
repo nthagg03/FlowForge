@@ -1,6 +1,7 @@
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Services.Interfaces;
+using FlowForge.Services.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,10 +13,12 @@ namespace FlowForge.Controllers;
 public class StepsController : ControllerBase
 {
     private readonly IStepService _stepService;
+    private readonly IConfigProtectionService _configProtection;
 
-    public StepsController(IStepService stepService)
+    public StepsController(IStepService stepService, IConfigProtectionService configProtection)
     {
         _stepService = stepService;
+        _configProtection = configProtection;
     }
 
     [HttpPost]
@@ -52,7 +55,7 @@ public class StepsController : ControllerBase
         return await _stepService.DeleteStepAsync(workflowId, id) ? NoContent() : NotFound();
     }
 
-    private static StepResponseDto ToResponseDto(Step step)
+    private StepResponseDto ToResponseDto(Step step)
     {
         return new StepResponseDto
         {
@@ -60,7 +63,7 @@ public class StepsController : ControllerBase
             WorkflowId = step.WorkflowId,
             Order = step.Order,
             ActionType = step.ActionType,
-            ConfigJson = step.ConfigJson
+            ConfigJson = _configProtection.RedactStepConfig(step.ActionType, step.ConfigJson)
         };
     }
 }

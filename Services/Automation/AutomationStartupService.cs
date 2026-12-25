@@ -1,14 +1,18 @@
+using FlowForge.Data;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
+using FlowForge.Services.Security;
+using Microsoft.EntityFrameworkCore;
 
 namespace FlowForge.Services.Automation;
 
 /// <summary>
 /// Runs once at application startup to:
 /// 1. Seed the optional configured Admin account if it does not exist yet.
-/// 2. Mark stale Running executions and step logs as Failed (crash/DB-failure recovery).
-/// 3. Reconcile Hangfire recurring jobs with active Schedule triggers in the database.
+/// 2. Safely migrate any legacy plaintext Step.ConfigJson or Webhook Trigger secrets in place.
+/// 3. Mark stale Running executions and step logs as Failed (crash/DB-failure recovery).
+/// 4. Reconcile Hangfire recurring jobs with active Schedule triggers in the database.
 /// </summary>
 public class AutomationStartupService : IHostedService
 {
@@ -34,6 +38,7 @@ public class AutomationStartupService : IHostedService
         using var scope = _scopeFactory.CreateScope();
 
         await SeedAdminIfConfiguredAsync(scope.ServiceProvider);
+        await MigrateLegacyPlaintextConfigsAsync(scope.ServiceProvider, cancellationToken);
 
         var executionRepository = scope.ServiceProvider.GetRequiredService<IExecutionRepository>();
         var triggerRepository = scope.ServiceProvider.GetRequiredService<ITriggerRepository>();
@@ -80,5 +85,63 @@ public class AutomationStartupService : IHostedService
         var passwordHash = BCrypt.Net.BCrypt.HashPassword(password);
         await userRepository.CreateAsync(new User(email, passwordHash, UserRole.Admin));
         _logger.LogInformation("Seeded initial Admin account for {Email}.", email);
+    }
+
+    private async Task MigrateLegacyPlaintextConfigsAsync(
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        var db = serviceProvider.GetRequiredService<AppDbContext>();
+        var configProtection = serviceProvider.GetRequiredService<IConfigProtectionService>();
+
+        var plaintextSteps = await db.Steps
+            .Where(s => !s.ConfigJson.StartsWith(ConfigProtectionService.EncryptedPrefix))
+            .ToListAsync(cancellationToken);
+
+        var migratedSteps = 0;
+        foreach (var step in plaintextSteps)
+        {
+            var encrypted = configProtection.Protect(step.ConfigJson);
+            if (encrypted.Length <= 8000)
+            {
+                step.ConfigJson = encrypted;
+                migratedSteps++;
+            }
+            else
+            {
+                _logger.LogWarning("Skipped encrypting legacy Step {StepId}: encrypted payload exceeds 8000 characters.", step.Id);
+            }
+        }
+
+        var webhookTriggers = await db.Triggers
+            .Where(t => t.TriggerType == TriggerType.Webhook)
+            .ToListAsync(cancellationToken);
+
+        var migratedTriggers = 0;
+        foreach (var trigger in webhookTriggers)
+        {
+            if (!trigger.ConfigJson.Contains("\"secretHash\"", StringComparison.OrdinalIgnoreCase) &&
+                trigger.ConfigJson.Contains("\"secret\"", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    trigger.ConfigJson = configProtection.HashWebhookTriggerConfig(trigger.ConfigJson);
+                    migratedTriggers++;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Skipped hashing legacy Webhook Trigger {TriggerId}.", trigger.Id);
+                }
+            }
+        }
+
+        if (migratedSteps > 0 || migratedTriggers > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation(
+                "Migrated {StepCount} legacy plaintext step(s) and {TriggerCount} legacy webhook trigger(s).",
+                migratedSteps,
+                migratedTriggers);
+        }
     }
 }

@@ -1,6 +1,8 @@
 using FlowForge.Data;
+using FlowForge.Exceptions;
 using FlowForge.Models.Entities;
 using FlowForge.Repositories.Interfaces;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace FlowForge.Repositories;
@@ -32,7 +34,33 @@ public class UserRepository : IUserRepository
     public async Task<User> CreateAsync(User user)
     {
         _dbContext.Users.Add(user);
-        await _dbContext.SaveChangesAsync();
+        try
+        {
+            await _dbContext.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            throw new ConflictException("An account with this email already exists.");
+        }
+
         return user;
+    }
+
+    public async Task AddRefreshTokenAsync(RefreshToken refreshToken)
+    {
+        _dbContext.RefreshTokens.Add(refreshToken);
+        await _dbContext.SaveChangesAsync();
+    }
+
+    public Task<RefreshToken?> GetRefreshTokenByHashAsync(string tokenHash)
+    {
+        return _dbContext.RefreshTokens
+            .Include(t => t.User)
+            .SingleOrDefaultAsync(t => t.TokenHash == tokenHash);
+    }
+
+    public Task SaveChangesAsync()
+    {
+        return _dbContext.SaveChangesAsync();
     }
 }
