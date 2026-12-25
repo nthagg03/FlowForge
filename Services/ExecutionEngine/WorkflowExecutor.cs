@@ -23,6 +23,7 @@ public class WorkflowExecutor : IWorkflowExecutor
     private readonly IExecutionRepository _executionRepository;
     private readonly IActionHandlerResolver _handlerResolver;
     private readonly IConfigProtectionService _configProtection;
+    private readonly IExecutionCancellationRegistry _cancellationRegistry;
     private readonly ILogger<WorkflowExecutor> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -31,6 +32,7 @@ public class WorkflowExecutor : IWorkflowExecutor
         IExecutionRepository executionRepository,
         IActionHandlerResolver handlerResolver,
         IConfigProtectionService configProtection,
+        IExecutionCancellationRegistry cancellationRegistry,
         ILogger<WorkflowExecutor> logger,
         TimeProvider timeProvider)
     {
@@ -38,6 +40,7 @@ public class WorkflowExecutor : IWorkflowExecutor
         _executionRepository = executionRepository;
         _handlerResolver = handlerResolver;
         _configProtection = configProtection;
+        _cancellationRegistry = cancellationRegistry;
         _logger = logger;
         _timeProvider = timeProvider;
     }
@@ -65,10 +68,13 @@ public class WorkflowExecutor : IWorkflowExecutor
         var execution = await _executionRepository.CreateExecutionAsync(
             new WorkflowExecution(workflowId, triggerType));
 
-        // Use a dedicated CancellationToken — never pass HttpContext.RequestAborted.
-        using var cts = new CancellationTokenSource(
-            TimeSpan.FromSeconds(ExecutionTimeoutSeconds));
-        var ct = cts.Token;
+        // Use dedicated timeout + user-cancellation tokens — never pass HttpContext.RequestAborted.
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(ExecutionTimeoutSeconds));
+        using var userCancelCts = new CancellationTokenSource();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, userCancelCts.Token);
+        var ct = linkedCts.Token;
+
+        _cancellationRegistry.Register(execution.Id, userCancelCts);
 
         var overallSuccess = false;
         var stoppedEarly = false;
@@ -77,10 +83,16 @@ public class WorkflowExecutor : IWorkflowExecutor
         {
             foreach (var step in steps)
             {
+                if (userCancelCts.IsCancellationRequested)
+                {
+                    stoppedEarly = true;
+                    break;
+                }
+
                 var stepLog = await _executionRepository.CreateStepLogAsync(
                     new StepExecutionLog(execution.Id, step.Id));
 
-                var stepSuccess = await ExecuteStepAsync(step, stepLog, ct);
+                var stepSuccess = await ExecuteStepAsync(step, stepLog, ct, userCancelCts.Token);
 
                 if (!stepSuccess)
                 {
@@ -89,12 +101,17 @@ public class WorkflowExecutor : IWorkflowExecutor
                 }
             }
 
-            overallSuccess = !stoppedEarly;
+            overallSuccess = !stoppedEarly && !userCancelCts.IsCancellationRequested;
         }
         finally
         {
+            _cancellationRegistry.Unregister(execution.Id);
             // Always finalise the execution — no execution is left in Running state.
-            execution.Status = overallSuccess ? ExecutionStatus.Success : ExecutionStatus.Failed;
+            execution.Status = userCancelCts.IsCancellationRequested
+                ? ExecutionStatus.Cancelled
+                : overallSuccess
+                    ? ExecutionStatus.Success
+                    : ExecutionStatus.Failed;
             execution.CompletedAt = _timeProvider.GetUtcNow().UtcDateTime;
             await SafeSaveAsync(execution);
         }
@@ -104,14 +121,16 @@ public class WorkflowExecutor : IWorkflowExecutor
 
     // -------------------------------------------------------------------------
 
-    /// <summary>Returns true if the step succeeded; false if it failed after all retries.</summary>
+    /// <summary>Returns true if the step succeeded; false if it failed or was cancelled.</summary>
     private async Task<bool> ExecuteStepAsync(
         Step step,
         StepExecutionLog log,
-        CancellationToken ct)
+        CancellationToken ct,
+        CancellationToken userCancelToken)
     {
         const int maxAttempts = 3;
         ActionExecutionResult? lastResult = null;
+        var cancelledByUser = false;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
@@ -146,7 +165,10 @@ public class WorkflowExecutor : IWorkflowExecutor
             }
             catch (OperationCanceledException)
             {
-                lastResult = ActionExecutionResult.Failed("Step execution was cancelled or timed out.", isRetryable: false);
+                cancelledByUser = userCancelToken.IsCancellationRequested;
+                lastResult = ActionExecutionResult.Failed(
+                    cancelledByUser ? "Step execution was cancelled." : "Step execution timed out.",
+                    isRetryable: false);
                 break;
             }
             catch (Exception ex)
@@ -178,7 +200,10 @@ public class WorkflowExecutor : IWorkflowExecutor
                 }
                 catch (OperationCanceledException)
                 {
-                    lastResult = ActionExecutionResult.Failed("Step execution was cancelled or timed out.", isRetryable: false);
+                    cancelledByUser = userCancelToken.IsCancellationRequested;
+                    lastResult = ActionExecutionResult.Failed(
+                        cancelledByUser ? "Step execution was cancelled." : "Step execution timed out.",
+                        isRetryable: false);
                     break;
                 }
             }
@@ -189,6 +214,11 @@ public class WorkflowExecutor : IWorkflowExecutor
         {
             log.Status = ExecutionStatus.Success;
             log.Output = Truncate(lastResult.Output, MaxOutputLength);
+        }
+        else if (cancelledByUser || userCancelToken.IsCancellationRequested)
+        {
+            log.Status = ExecutionStatus.Cancelled;
+            log.ErrorMessage = Truncate(lastResult?.ErrorMessage ?? "Step execution was cancelled.", MaxErrorMessageLength);
         }
         else
         {
