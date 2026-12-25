@@ -37,15 +37,10 @@ if (hangfireEnabled)
     builder.Services.AddHangfireServer();
 }
 
-// Data Protection for encrypting Step ConfigJson at rest
-var dataProtection = builder.Services.AddDataProtection()
-    .SetApplicationName("FlowForge");
-var keyDirectory = builder.Configuration["DataProtection:KeyDirectory"];
-if (!string.IsNullOrWhiteSpace(keyDirectory))
-{
-    Directory.CreateDirectory(keyDirectory);
-    dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
-}
+// Data Protection for encrypting Step ConfigJson at rest — keys persisted durably in SQL Server
+builder.Services.AddDataProtection()
+    .SetApplicationName("FlowForge")
+    .PersistKeysToDbContext<AppDbContext>();
 builder.Services.AddSingleton<IConfigProtectionService, ConfigProtectionService>();
 
 // Repositories
@@ -119,6 +114,7 @@ builder.Services.AddSingleton<IActionHandler, WriteLogActionHandler>();
 builder.Services.AddSingleton<IActionHandler, SendEmailActionHandler>();
 builder.Services.AddSingleton<IActionHandler, CallApiActionHandler>();
 builder.Services.AddSingleton<IActionHandlerResolver, ActionHandlerResolver>();
+builder.Services.AddSingleton<IExecutionCancellationRegistry, ExecutionCancellationRegistry>();
 
 // TimeProvider — use system clock; can be replaced in tests
 builder.Services.AddSingleton(TimeProvider.System);

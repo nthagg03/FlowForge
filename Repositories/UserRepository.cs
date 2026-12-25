@@ -45,4 +45,22 @@ public class UserRepository : IUserRepository
 
         return user;
     }
+
+    public async Task AddRefreshTokenAsync(RefreshToken refreshToken)
+    {
+        _dbContext.RefreshTokens.Add(refreshToken);
+        await _dbContext.SaveChangesAsync();
+    }
+
+    public Task<RefreshToken?> GetRefreshTokenByHashAsync(string tokenHash)
+    {
+        return _dbContext.RefreshTokens
+            .Include(t => t.User)
+            .SingleOrDefaultAsync(t => t.TokenHash == tokenHash);
+    }
+
+    public Task SaveChangesAsync()
+    {
+        return _dbContext.SaveChangesAsync();
+    }
 }

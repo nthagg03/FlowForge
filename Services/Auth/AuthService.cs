@@ -1,8 +1,11 @@
+using System.Security.Cryptography;
+using System.Text;
 using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
+using Microsoft.Extensions.Options;
 
 namespace FlowForge.Services.Auth;
 
@@ -10,11 +13,19 @@ public class AuthService : IAuthService
 {
     private readonly IUserRepository _userRepository;
     private readonly IJwtTokenService _jwtTokenService;
+    private readonly JwtOptions _jwtOptions;
+    private readonly TimeProvider _timeProvider;
 
-    public AuthService(IUserRepository userRepository, IJwtTokenService jwtTokenService)
+    public AuthService(
+        IUserRepository userRepository,
+        IJwtTokenService jwtTokenService,
+        IOptions<JwtOptions> jwtOptions,
+        TimeProvider timeProvider)
     {
         _userRepository = userRepository;
         _jwtTokenService = jwtTokenService;
+        _jwtOptions = jwtOptions.Value;
+        _timeProvider = timeProvider;
     }
 
     public async Task<AuthResponseDto> RegisterAsync(RegisterDto dto)
@@ -28,7 +39,7 @@ public class AuthService : IAuthService
         var passwordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
         var user = await _userRepository.CreateAsync(new User(normalizedEmail, passwordHash, UserRole.User));
 
-        return BuildAuthResponse(user);
+        return await IssueAuthResponseAsync(user);
     }
 
     public async Task<AuthResponseDto> LoginAsync(LoginDto dto)
@@ -43,21 +54,62 @@ public class AuthService : IAuthService
             throw new UnauthorizedException("Invalid email or password.");
         }
 
-        return BuildAuthResponse(user);
+        return await IssueAuthResponseAsync(user);
     }
 
-    private AuthResponseDto BuildAuthResponse(User user)
+    public async Task<AuthResponseDto> RefreshAsync(RefreshTokenRequestDto dto)
     {
-        var (token, expiresAtUtc) = _jwtTokenService.GenerateToken(user);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var hash = HashToken(dto.RefreshToken);
+        var stored = await _userRepository.GetRefreshTokenByHashAsync(hash);
+
+        if (stored is null || !stored.IsActive(now))
+        {
+            throw new UnauthorizedException("Refresh token is invalid or expired.");
+        }
+
+        stored.RevokedAtUtc = now;
+        await _userRepository.SaveChangesAsync();
+
+        return await IssueAuthResponseAsync(stored.User);
+    }
+
+    public async Task LogoutAsync(RefreshTokenRequestDto dto, int currentUserId)
+    {
+        var hash = HashToken(dto.RefreshToken);
+        var stored = await _userRepository.GetRefreshTokenByHashAsync(hash);
+        if (stored is null || stored.UserId != currentUserId || stored.RevokedAtUtc is not null)
+        {
+            return;
+        }
+
+        stored.RevokedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        await _userRepository.SaveChangesAsync();
+    }
+
+    private async Task<AuthResponseDto> IssueAuthResponseAsync(User user)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var (accessToken, expiresAtUtc) = _jwtTokenService.GenerateToken(user);
+
+        var rawRefreshToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var refreshDays = Math.Clamp(_jwtOptions.RefreshTokenExpirationDays, 1, 90);
+        var refreshEntity = new RefreshToken(user.Id, HashToken(rawRefreshToken), now.AddDays(refreshDays), now);
+        await _userRepository.AddRefreshTokenAsync(refreshEntity);
+
         return new AuthResponseDto
         {
-            AccessToken = token,
+            AccessToken = accessToken,
             ExpiresAtUtc = expiresAtUtc,
+            RefreshToken = rawRefreshToken,
             UserId = user.Id,
             Email = user.Email,
             Role = user.Role
         };
     }
+
+    private static string HashToken(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
     private static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
 }
