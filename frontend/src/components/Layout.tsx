@@ -1,23 +1,46 @@
-import { Activity, GitBranch, LayoutDashboard, LogOut, Menu, X, Zap } from 'lucide-react';
-import { useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Activity, GitBranch, LayoutDashboard, LogOut, Menu, Moon, Sun, X, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../features/auth/AuthContext';
 
-function getPageTitle(pathname: string): string {
-  if (pathname === '/') return 'Dashboard';
-  if (pathname.startsWith('/workflows/') && pathname.endsWith('/builder')) return 'Workflow Builder';
-  if (pathname.startsWith('/workflows')) return 'Workflows';
-  if (pathname.startsWith('/executions/')) return 'Execution Detail';
-  if (pathname.startsWith('/executions')) return 'Executions';
-  return 'FlowForge';
+type ThemeMode = 'light' | 'dark';
+
+function readInitialTheme(): ThemeMode {
+  try {
+    return localStorage.getItem('flowforge_theme') === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function getDisplayName(email: string): string {
+  const local = email.split('@')[0] || 'User';
+  return local
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
 }
 
 export function Layout() {
   const { user, logout } = useAuth();
-  const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('flowforge_theme', theme);
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+  }, [theme]);
 
   const closeSidebar = () => setSidebarOpen(false);
+  const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+
+  const displayName = user ? getDisplayName(user.email) : '';
+  const initial = displayName ? displayName.charAt(0).toUpperCase() : 'U';
 
   return (
     <div className="app-shell">
@@ -29,7 +52,7 @@ export function Layout() {
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <span className="brand-icon">
-            <Zap size={18} />
+            <Zap size={18} fill="currentColor" />
           </span>
           <span>FlowForge</span>
           <button
@@ -58,15 +81,36 @@ export function Layout() {
           </NavLink>
         </nav>
 
-        <div className="sidebar-footer">
-          <div>FlowForge Automation</div>
-          <div>Sequential Builder v1</div>
-        </div>
+        {user && (
+          <div className="sidebar-user-card">
+            <span className="avatar-circle" aria-hidden="true">
+              {initial}
+            </span>
+            <div className="sidebar-user-meta">
+              <div className="sidebar-user-name">
+                <span>{displayName}</span>
+                {user.isAdmin && <span className="badge badge-primary" style={{ padding: '1px 6px', fontSize: 10 }}>Admin</span>}
+              </div>
+              <div className="sidebar-user-email" title={user.email}>
+                {user.email}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              onClick={() => void logout()}
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        )}
       </aside>
 
       <div className="app-main">
-        <header className="app-header">
-          <div className="header-left">
+        <header className="app-topbar">
+          <div className="topbar-left">
             <button
               type="button"
               className="mobile-menu-btn"
@@ -75,23 +119,34 @@ export function Layout() {
             >
               <Menu size={18} />
             </button>
-            <span className="header-title">{getPageTitle(location.pathname)}</span>
+            <span className="topbar-brand-mobile">
+              <span className="brand-icon" style={{ width: 26, height: 26, borderRadius: 7 }}>
+                <Zap size={14} fill="currentColor" />
+              </span>
+              <span>FlowForge</span>
+            </span>
           </div>
 
-          {user && (
-            <div className="header-user">
-              <span className="user-email" title={user.email}>
-                {user.email}
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              onClick={toggleTheme}
+              title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+            >
+              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+            </button>
+            {user && (
+              <span
+                className="avatar-circle avatar-circle-sm"
+                title={`${user.email}${user.isAdmin ? ' (Admin)' : ''}`}
+                aria-label={user.email}
+              >
+                {initial}
               </span>
-              <span className={`badge ${user.isAdmin ? 'badge-primary' : 'badge-neutral'}`}>
-                {user.isAdmin ? 'Admin' : 'User'}
-              </span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void logout()}>
-                <LogOut size={14} />
-                <span>Sign out</span>
-              </button>
-            </div>
-          )}
+            )}
+          </div>
         </header>
 
         <main className="page-content">

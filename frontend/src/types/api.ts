@@ -40,9 +40,9 @@ export const WORKFLOW_STATUS_LABELS: Record<WorkflowStatus, string> = {
 };
 
 export const ACTION_TYPE_LABELS: Record<ActionType, string> = {
-  [ActionType.SendEmail]: 'SendEmail',
-  [ActionType.CallApi]: 'CallApi',
-  [ActionType.WriteLog]: 'WriteLog',
+  [ActionType.SendEmail]: 'Send Email',
+  [ActionType.CallApi]: 'Call API',
+  [ActionType.WriteLog]: 'Write Log',
 };
 
 export const TRIGGER_TYPE_LABELS: Record<TriggerType, string> = {
@@ -177,6 +177,28 @@ export function formatDateTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleString();
+}
+
+export function formatShortDate(value: string | null | undefined): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function formatRelativeTime(value: string | null | undefined): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  const diffSec = Math.round((Date.now() - date.getTime()) / 1000);
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} minute${diffMin === 1 ? '' : 's'} ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
+  return formatShortDate(value);
 }
 
 export function formatDuration(startedAt: string, completedAt: string | null): string {

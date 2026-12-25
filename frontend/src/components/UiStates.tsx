@@ -67,7 +67,7 @@ export function ExecutionStatusBadge({ status }: { status: ExecutionStatus }) {
       : status === ExecutionStatus.Failed
         ? 'badge-danger'
         : status === ExecutionStatus.Cancelled
-          ? 'badge-warning'
+          ? 'badge-neutral'
           : 'badge-info';
   return (
     <span className={`badge ${cls}`}>

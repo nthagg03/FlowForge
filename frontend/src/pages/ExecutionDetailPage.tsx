@@ -1,4 +1,16 @@
-import { ArrowLeft, Play, RefreshCw, StopCircle } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Ban,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Copy,
+  GitBranch,
+  Play,
+  StopCircle,
+  Timer,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -21,6 +33,37 @@ import {
   type ExecutionDetailDto,
 } from '../types/api';
 
+type DetailTab = 'overview' | 'logs' | 'raw';
+
+function getTimelineDot(status: ExecutionStatus) {
+  if (status === ExecutionStatus.Success) {
+    return (
+      <span className="timeline-dot is-success">
+        <CheckCircle2 size={13} />
+      </span>
+    );
+  }
+  if (status === ExecutionStatus.Failed) {
+    return (
+      <span className="timeline-dot is-failed">
+        <AlertCircle size={13} />
+      </span>
+    );
+  }
+  if (status === ExecutionStatus.Cancelled) {
+    return (
+      <span className="timeline-dot is-cancelled">
+        <Ban size={13} />
+      </span>
+    );
+  }
+  return (
+    <span className="timeline-dot is-running">
+      <Clock size={13} />
+    </span>
+  );
+}
+
 export function ExecutionDetailPage() {
   const { id } = useParams();
   const executionId = Number(id);
@@ -28,6 +71,8 @@ export function ExecutionDetailPage() {
   const { notify } = useToast();
 
   const [execution, setExecution] = useState<ExecutionDetailDto | null>(null);
+  const [workflowName, setWorkflowName] = useState<string | null>(null);
+  const [tab, setTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,6 +89,10 @@ export function ExecutionDetailPage() {
     try {
       const data = await executionApi.get(executionId);
       setExecution(data);
+      workflowApi
+        .get(data.workflowId)
+        .then((wf) => setWorkflowName(wf.name))
+        .catch(() => setWorkflowName(`Workflow #${data.workflowId}`));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load execution detail.');
     } finally {
@@ -108,6 +157,16 @@ export function ExecutionDetailPage() {
     }
   };
 
+  const copyRawJson = async () => {
+    if (!execution) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(execution, null, 2));
+      notify('Raw execution JSON copied.');
+    } catch {
+      notify('Unable to copy automatically.', 'info');
+    }
+  };
+
   if (loading) return <LoadingState message="Loading execution details..." />;
   if (error || !execution) {
     return (
@@ -121,109 +180,249 @@ export function ExecutionDetailPage() {
     );
   }
 
+  const displayWorkflowName = workflowName ?? `Workflow #${execution.workflowId}`;
+
   return (
     <div>
-      <div className="page-header">
+      <div className="page-header" style={{ marginBottom: 14 }}>
         <div>
+          <nav className="breadcrumb" aria-label="Breadcrumb">
+            <Link to="/executions">Executions</Link>
+            <ChevronRight size={13} />
+            <span>#{execution.id}</span>
+          </nav>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Link to="/executions" className="btn btn-ghost btn-icon btn-sm" aria-label="Back to executions">
-              <ArrowLeft size={16} />
-            </Link>
             <h1>Execution #{execution.id}</h1>
             <ExecutionStatusBadge status={execution.status} />
           </div>
-          <p className="page-subtitle">
-            Workflow:{' '}
-            <Link to={`/workflows/${execution.workflowId}/builder`}>#{execution.workflowId}</Link> · Trigger:{' '}
-            {TRIGGER_TYPE_LABELS[execution.triggerType]}
-          </p>
         </div>
 
         <div className="actions-row">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadDetail()}>
-            <RefreshCw size={14} />
-            <span>Refresh</span>
-          </button>
           {isRunning ? (
             <button type="button" className="btn btn-danger btn-sm" onClick={() => void handleCancel()} disabled={busy}>
               <StopCircle size={14} />
               <span>Cancel Execution</span>
             </button>
           ) : (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setRerunOpen(true)} disabled={busy}>
+            <button type="button" className="btn btn-view btn-sm" onClick={() => setRerunOpen(true)} disabled={busy}>
               <Play size={14} />
-              <span>Re-run Workflow</span>
+              <span>Run Again</span>
             </button>
           )}
+          <Link to="/executions" className="btn btn-secondary btn-sm">
+            <ArrowLeft size={14} />
+            <span>Back</span>
+          </Link>
         </div>
       </div>
 
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <span className="kpi-label">Started At</span>
-          <span style={{ fontSize: 15, fontWeight: 600 }}>{formatDateTime(execution.startedAt)}</span>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Completed At</span>
-          <span style={{ fontSize: 15, fontWeight: 600 }}>{formatDateTime(execution.completedAt)}</span>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Duration</span>
-          <span style={{ fontSize: 15, fontWeight: 600 }}>{formatDuration(execution.startedAt, execution.completedAt)}</span>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Steps Recorded</span>
-          <span style={{ fontSize: 22, fontWeight: 700 }}>{execution.stepLogs.length}</span>
-        </div>
+      <div className="detail-tabs" role="tablist" aria-label="Execution detail tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'overview'}
+          className={`detail-tab ${tab === 'overview' ? 'active' : ''}`}
+          onClick={() => setTab('overview')}
+        >
+          Overview
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'logs'}
+          className={`detail-tab ${tab === 'logs' ? 'active' : ''}`}
+          onClick={() => setTab('logs')}
+        >
+          Step Logs ({execution.stepLogs.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'raw'}
+          className={`detail-tab ${tab === 'raw' ? 'active' : ''}`}
+          onClick={() => setTab('raw')}
+        >
+          Raw Output
+        </button>
       </div>
 
-      <div className="card">
-        <div className="card-header">
-          <h2 className="card-title">Step Execution Logs</h2>
-          {isRunning && <span className="field-hint">Auto-refreshing every 2s...</span>}
-        </div>
-
-        {execution.stepLogs.length === 0 ? (
-          <EmptyState
-            title="No step logs recorded"
-            description="This execution has not recorded any step activity yet."
-          />
-        ) : (
-          <div className="form-stack">
-            {execution.stepLogs.map((log) => (
-              <div key={log.id} className="trigger-item">
-                <div className="node-top">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <strong>
-                      Step {log.order + 1}: {ACTION_TYPE_LABELS[log.actionType]}
-                    </strong>
-                    <ExecutionStatusBadge status={log.status} />
-                    <span className="field-hint">Attempts: {log.attemptCount}</span>
-                  </div>
-                  <span className="field-hint">
-                    {formatDuration(log.startedAt, log.completedAt)}
-                  </span>
+      {tab === 'overview' && (
+        <section className="card">
+          <div className="detail-overview-grid">
+            <div className="meta-list">
+              <div className="meta-item">
+                <span className="meta-icon">
+                  <GitBranch size={15} />
+                </span>
+                <div>
+                  <div className="meta-label">Workflow</div>
+                  <Link to={`/workflows/${execution.workflowId}/builder`} className="meta-value">
+                    {displayWorkflowName}
+                  </Link>
                 </div>
-
-                {log.errorMessage && (
-                  <div className="alert alert-danger" style={{ marginTop: 10 }}>
-                    {log.errorMessage}
-                  </div>
-                )}
-
-                {log.output && (
-                  <div style={{ marginTop: 10 }}>
-                    <div className="field-hint" style={{ marginBottom: 4 }}>
-                      Output (sanitized, truncated to 2000 chars):
-                    </div>
-                    <pre className="mono-box">{log.output}</pre>
-                  </div>
-                )}
               </div>
-            ))}
+
+              <div className="meta-item">
+                <span className="meta-icon">
+                  <Play size={14} />
+                </span>
+                <div>
+                  <div className="meta-label">Trigger</div>
+                  <div className="meta-value">{TRIGGER_TYPE_LABELS[execution.triggerType]}</div>
+                </div>
+              </div>
+
+              <div className="meta-item">
+                <span className="meta-icon">
+                  <Clock size={15} />
+                </span>
+                <div>
+                  <div className="meta-label">Started At</div>
+                  <div className="meta-value">{formatDateTime(execution.startedAt)}</div>
+                </div>
+              </div>
+
+              <div className="meta-item">
+                <span className="meta-icon">
+                  <CheckCircle2 size={15} />
+                </span>
+                <div>
+                  <div className="meta-label">Completed At</div>
+                  <div className="meta-value">{formatDateTime(execution.completedAt)}</div>
+                </div>
+              </div>
+
+              <div className="meta-item">
+                <span className="meta-icon">
+                  <Timer size={15} />
+                </span>
+                <div>
+                  <div className="meta-label">Duration</div>
+                  <div className="meta-value">{formatDuration(execution.startedAt, execution.completedAt)}</div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="card-header">
+                <h2 className="card-title">Steps</h2>
+                {execution.status === ExecutionStatus.Success && (
+                  <span className="badge badge-success">All steps completed successfully</span>
+                )}
+                {execution.status === ExecutionStatus.Failed && (
+                  <span className="badge badge-danger">Execution stopped on failure</span>
+                )}
+                {execution.status === ExecutionStatus.Cancelled && (
+                  <span className="badge badge-neutral">Execution was cancelled</span>
+                )}
+                {isRunning && <span className="field-hint">Auto-refreshing every 2s...</span>}
+              </div>
+
+              {execution.stepLogs.length === 0 ? (
+                <EmptyState
+                  title="No step logs recorded"
+                  description="This execution has not recorded any step activity yet."
+                />
+              ) : (
+                <div className="step-timeline">
+                  {execution.stepLogs.map((log) => (
+                    <div key={log.id} className="timeline-item">
+                      <div className="timeline-rail">
+                        {getTimelineDot(log.status)}
+                        <div className="timeline-line" />
+                      </div>
+                      <div className="timeline-content">
+                        <div className="timeline-title">
+                          <span>
+                            Step {log.order + 1} – {ACTION_TYPE_LABELS[log.actionType]}
+                          </span>
+                          <ExecutionStatusBadge status={log.status} />
+                        </div>
+                        <div className="timeline-sub">
+                          {formatDuration(log.startedAt, log.completedAt)} · {log.attemptCount} attempt
+                          {log.attemptCount === 1 ? '' : 's'}
+                        </div>
+                        {log.errorMessage && (
+                          <div className="alert alert-danger" style={{ marginTop: 8, padding: '8px 11px' }}>
+                            {log.errorMessage}
+                          </div>
+                        )}
+                        {log.output && !log.errorMessage && (
+                          <div className="timeline-sub" style={{ marginTop: 4, fontFamily: 'ui-monospace, monospace' }}>
+                            {log.output.length > 140 ? `${log.output.slice(0, 140)}…` : log.output}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
-        )}
-      </div>
+        </section>
+      )}
+
+      {tab === 'logs' && (
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">Step Execution Logs</h2>
+            {isRunning && <span className="field-hint">Auto-refreshing every 2s...</span>}
+          </div>
+
+          {execution.stepLogs.length === 0 ? (
+            <EmptyState title="No step logs recorded" description="No step activity has been persisted yet." />
+          ) : (
+            <div className="form-stack">
+              {execution.stepLogs.map((log) => (
+                <div key={log.id} className="log-card">
+                  <div className="canvas-node-head" style={{ flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <strong>
+                        Step {log.order + 1}: {ACTION_TYPE_LABELS[log.actionType]}
+                      </strong>
+                      <ExecutionStatusBadge status={log.status} />
+                      <span className="field-hint">Attempts: {log.attemptCount}</span>
+                    </div>
+                    <span className="field-hint">
+                      {formatDateTime(log.startedAt)} · {formatDuration(log.startedAt, log.completedAt)}
+                    </span>
+                  </div>
+
+                  {log.errorMessage && (
+                    <div className="alert alert-danger" style={{ marginTop: 10 }}>
+                      {log.errorMessage}
+                    </div>
+                  )}
+
+                  {log.output && (
+                    <div style={{ marginTop: 10 }}>
+                      <div className="field-hint" style={{ marginBottom: 4 }}>
+                        Output (sanitized, max 2000 chars):
+                      </div>
+                      <pre className="mono-box">{log.output}</pre>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {tab === 'raw' && (
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">Raw Execution Payload</h2>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyRawJson()}>
+              <Copy size={14} />
+              <span>Copy JSON</span>
+            </button>
+          </div>
+          <pre className="mono-box" style={{ maxHeight: 520 }}>
+            {JSON.stringify(execution, null, 2)}
+          </pre>
+        </section>
+      )}
 
       {rerunOpen && (
         <ConfirmModal

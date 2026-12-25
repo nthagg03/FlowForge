@@ -25,20 +25,24 @@ function parseJsonSafe<T>(raw: string | undefined): Partial<T> {
   }
 }
 
-export function StepFormModal({
+export function StepInspectorForm({
   editingStep,
+  initialActionType = ActionType.WriteLog,
   busy,
   serverError,
   onSave,
   onCancel,
+  onDelete,
 }: {
   editingStep: StepResponseDto | null;
+  initialActionType?: ActionType;
   busy: boolean;
   serverError: string | null;
   onSave: (payload: { actionType: ActionType; configJson: string }) => void;
   onCancel: () => void;
+  onDelete?: () => void;
 }) {
-  const initialType = editingStep?.actionType ?? ActionType.WriteLog;
+  const initialType = editingStep?.actionType ?? initialActionType;
   const initialLog = initialType === ActionType.WriteLog ? parseJsonSafe<WriteLogConfig>(editingStep?.configJson) : {};
   const initialApi = initialType === ActionType.CallApi ? parseJsonSafe<CallApiConfig>(editingStep?.configJson) : {};
   const initialEmail = initialType === ActionType.SendEmail ? parseJsonSafe<SendEmailConfig>(editingStep?.configJson) : {};
@@ -70,7 +74,7 @@ export function StepFormModal({
 
     if (actionType === ActionType.WriteLog) {
       if (!logMessage.trim()) {
-        setValidationError('Message is required for WriteLog.');
+        setValidationError('Message is required for Write Log.');
         return;
       }
       onSave({
@@ -83,7 +87,7 @@ export function StepFormModal({
     if (actionType === ActionType.CallApi) {
       const trimmedUrl = apiUrl.trim();
       if (!trimmedUrl) {
-        setValidationError('URL is required for CallApi.');
+        setValidationError('URL is required for Call API.');
         return;
       }
       if (trimmedUrl.length > 2048) {
@@ -160,216 +164,230 @@ export function StepFormModal({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="step-modal-title">
-      <div className="modal">
-        <div className="modal-header">
-          <h2 id="step-modal-title">{editingStep ? `Edit Step ${editingStep.order + 1}` : 'Add Step'}</h2>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onCancel} aria-label="Close">
-            <X size={18} />
-          </button>
+    <div>
+      <div className="inspector-header">
+        <h2>{editingStep ? `Step ${editingStep.order + 1} Configuration` : 'New Step'}</h2>
+        <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={onCancel} aria-label="Close inspector">
+          <X size={16} />
+        </button>
+      </div>
+
+      <form className="form-stack" onSubmit={handleSubmit} noValidate>
+        {(validationError || serverError) && (
+          <div className="alert alert-danger" role="alert">
+            {validationError ?? serverError}
+          </div>
+        )}
+
+        <div className="form-field">
+          <label htmlFor="step-action-type">Action Type</label>
+          <select
+            id="step-action-type"
+            className="select"
+            value={actionType}
+            onChange={(e) => {
+              setActionType(Number(e.target.value) as ActionType);
+              setValidationError(null);
+            }}
+            disabled={busy}
+          >
+            <option value={ActionType.WriteLog}>Write Log</option>
+            <option value={ActionType.CallApi}>Call API</option>
+            <option value={ActionType.SendEmail}>Send Email</option>
+          </select>
         </div>
 
-        <form className="form-stack" onSubmit={handleSubmit} noValidate>
-          {(validationError || serverError) && (
-            <div className="alert alert-danger" role="alert">
-              {validationError ?? serverError}
-            </div>
-          )}
-
+        {actionType === ActionType.WriteLog && (
           <div className="form-field">
-            <label htmlFor="step-action-type">Action Type</label>
-            <select
-              id="step-action-type"
-              className="select"
-              value={actionType}
-              onChange={(e) => {
-                setActionType(Number(e.target.value) as ActionType);
-                setValidationError(null);
-              }}
+            <label htmlFor="log-message">
+              Message<span className="required-star">*</span>
+            </label>
+            <textarea
+              id="log-message"
+              className="textarea"
+              placeholder="Workflow started..."
+              value={logMessage}
+              onChange={(e) => setLogMessage(e.target.value)}
               disabled={busy}
-            >
-              <option value={ActionType.WriteLog}>WriteLog — Record a message</option>
-              <option value={ActionType.CallApi}>CallApi — Send an HTTP request</option>
-              <option value={ActionType.SendEmail}>SendEmail — Send via SMTP</option>
-            </select>
+            />
           </div>
+        )}
 
-          {actionType === ActionType.WriteLog && (
+        {actionType === ActionType.CallApi && (
+          <>
             <div className="form-field">
-              <label htmlFor="log-message">Message</label>
-              <textarea
-                id="log-message"
-                className="textarea"
-                placeholder="Workflow started..."
-                value={logMessage}
-                onChange={(e) => setLogMessage(e.target.value)}
+              <label htmlFor="api-method">HTTP Method</label>
+              <select
+                id="api-method"
+                className="select"
+                value={apiMethod}
+                onChange={(e) => setApiMethod(e.target.value as CallApiConfig['method'])}
+                disabled={busy}
+              >
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="api-url">
+                URL<span className="required-star">*</span>
+              </label>
+              <input
+                id="api-url"
+                className="input"
+                placeholder="https://api.example.com/hook"
+                value={apiUrl}
+                onChange={(e) => setApiUrl(e.target.value)}
                 disabled={busy}
               />
             </div>
-          )}
 
-          {actionType === ActionType.CallApi && (
-            <>
-              <div className="form-grid-2">
-                <div className="form-field">
-                  <label htmlFor="api-method">HTTP Method</label>
-                  <select
-                    id="api-method"
-                    className="select"
-                    value={apiMethod}
-                    onChange={(e) => setApiMethod(e.target.value as CallApiConfig['method'])}
-                    disabled={busy}
-                  >
-                    <option value="GET">GET</option>
-                    <option value="POST">POST</option>
-                    <option value="PUT">PUT</option>
-                    <option value="PATCH">PATCH</option>
-                    <option value="DELETE">DELETE</option>
-                  </select>
-                </div>
-                <div className="form-field">
-                  <label htmlFor="api-url">URL</label>
-                  <input
-                    id="api-url"
-                    className="input"
-                    placeholder="https://api.example.com/hook"
-                    value={apiUrl}
-                    onChange={(e) => setApiUrl(e.target.value)}
-                    disabled={busy}
-                  />
-                </div>
+            <div className="form-field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label>Headers (max 20)</label>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setApiHeaders((prev) => [...prev, { key: '', value: '' }])}
+                  disabled={busy || apiHeaders.length >= 20}
+                >
+                  <Plus size={13} />
+                  <span>Add</span>
+                </button>
               </div>
-
-              <div className="form-field">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <label>Headers (optional, max 20)</label>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setApiHeaders((prev) => [...prev, { key: '', value: '' }])}
-                    disabled={busy || apiHeaders.length >= 20}
-                  >
-                    <Plus size={13} />
-                    <span>Add Header</span>
-                  </button>
+              {apiHeaders.length > 0 && (
+                <div className="headers-editor">
+                  {apiHeaders.map((row, idx) => (
+                    <div key={idx} className="header-row">
+                      <input
+                        className="input"
+                        placeholder="Header"
+                        value={row.key}
+                        onChange={(e) =>
+                          setApiHeaders((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
+                          )
+                        }
+                        disabled={busy}
+                      />
+                      <input
+                        className="input"
+                        placeholder="Value"
+                        value={row.value}
+                        onChange={(e) =>
+                          setApiHeaders((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                          )
+                        }
+                        disabled={busy}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-danger-outline btn-icon btn-sm"
+                        onClick={() => setApiHeaders((prev) => prev.filter((_, i) => i !== idx))}
+                        disabled={busy}
+                        aria-label="Remove header"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
                 </div>
-                {apiHeaders.length > 0 && (
-                  <div className="headers-editor">
-                    {apiHeaders.map((row, idx) => (
-                      <div key={idx} className="header-row">
-                        <input
-                          className="input"
-                          placeholder="Header name"
-                          value={row.key}
-                          onChange={(e) =>
-                            setApiHeaders((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
-                            )
-                          }
-                          disabled={busy}
-                        />
-                        <input
-                          className="input"
-                          placeholder="Value"
-                          value={row.value}
-                          onChange={(e) =>
-                            setApiHeaders((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
-                            )
-                          }
-                          disabled={busy}
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline btn-icon btn-sm"
-                          onClick={() => setApiHeaders((prev) => prev.filter((_, i) => i !== idx))}
-                          disabled={busy}
-                          aria-label="Remove header"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {hasRedactedHeader && (
-                  <span className="field-hint">
-                    Values shown as <code>***</code> are stored securely. Leave them unchanged to preserve existing secrets.
-                  </span>
-                )}
+              )}
+              {hasRedactedHeader && (
                 <span className="field-hint">
-                  Forbidden headers: Host, Content-Length, Transfer-Encoding, Connection. Internal/private IPs are blocked by SSRF protection.
+                  Values shown as <code>***</code> are encrypted. Leave unchanged to preserve existing secrets.
                 </span>
-              </div>
+              )}
+              <span className="field-hint">
+                Blocked headers: Host, Content-Length, Transfer-Encoding, Connection. Internal IPs are blocked by SSRF protection.
+              </span>
+            </div>
 
-              <div className="form-field">
-                <label htmlFor="api-body">Request Body (optional, max 64 KB)</label>
-                <textarea
-                  id="api-body"
-                  className="textarea"
-                  placeholder='{"event":"ping"}'
-                  value={apiBody}
-                  onChange={(e) => setApiBody(e.target.value)}
-                  disabled={busy}
-                />
-                {hasRedactedBody && (
-                  <span className="field-hint">
-                    Keeping <code>***</code> preserves the encrypted request body stored in the database.
-                  </span>
-                )}
-              </div>
-            </>
-          )}
+            <div className="form-field">
+              <label htmlFor="api-body">Body (optional, max 64 KB)</label>
+              <textarea
+                id="api-body"
+                className="textarea"
+                placeholder='{"event":"ping"}'
+                value={apiBody}
+                onChange={(e) => setApiBody(e.target.value)}
+                disabled={busy}
+              />
+              {hasRedactedBody && (
+                <span className="field-hint">
+                  Keeping <code>***</code> preserves the encrypted request body stored in the database.
+                </span>
+              )}
+            </div>
+          </>
+        )}
 
-          {actionType === ActionType.SendEmail && (
-            <>
-              <div className="form-field">
-                <label htmlFor="email-to">Recipient (To)</label>
-                <input
-                  id="email-to"
-                  type="email"
-                  className="input"
-                  placeholder="alerts@example.com"
-                  value={emailTo}
-                  onChange={(e) => setEmailTo(e.target.value)}
-                  disabled={busy}
-                />
-              </div>
-              <div className="form-field">
-                <label htmlFor="email-subject">Subject</label>
-                <input
-                  id="email-subject"
-                  className="input"
-                  placeholder="FlowForge Notification"
-                  value={emailSubject}
-                  onChange={(e) => setEmailSubject(e.target.value)}
-                  disabled={busy}
-                />
-              </div>
-              <div className="form-field">
-                <label htmlFor="email-body">Body</label>
-                <textarea
-                  id="email-body"
-                  className="textarea"
-                  placeholder="Workflow completed successfully."
-                  value={emailBody}
-                  onChange={(e) => setEmailBody(e.target.value)}
-                  disabled={busy}
-                />
-              </div>
-            </>
-          )}
+        {actionType === ActionType.SendEmail && (
+          <>
+            <div className="form-field">
+              <label htmlFor="email-to">
+                To<span className="required-star">*</span>
+              </label>
+              <input
+                id="email-to"
+                type="email"
+                className="input"
+                placeholder="admin@example.com"
+                value={emailTo}
+                onChange={(e) => setEmailTo(e.target.value)}
+                disabled={busy}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="email-subject">
+                Subject<span className="required-star">*</span>
+              </label>
+              <input
+                id="email-subject"
+                className="input"
+                placeholder="Daily Report"
+                value={emailSubject}
+                onChange={(e) => setEmailSubject(e.target.value)}
+                disabled={busy}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="email-body">
+                Body<span className="required-star">*</span>
+              </label>
+              <textarea
+                id="email-body"
+                className="textarea"
+                placeholder="Here is your daily report..."
+                value={emailBody}
+                onChange={(e) => setEmailBody(e.target.value)}
+                disabled={busy}
+              />
+            </div>
+          </>
+        )}
 
-          <div className="modal-footer">
-            <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
+        <div className="inspector-footer">
+          {editingStep && onDelete ? (
+            <button type="button" className="btn btn-danger-outline btn-sm" onClick={onDelete} disabled={busy}>
+              <Trash2 size={14} />
+              <span>Delete</span>
+            </button>
+          ) : (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel} disabled={busy}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? 'Saving...' : editingStep ? 'Save Step' : 'Add Step'}
-            </button>
-          </div>
-        </form>
-      </div>
+          )}
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+            {busy ? 'Saving...' : editingStep ? 'Save Step' : 'Add Step'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

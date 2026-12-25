@@ -2,20 +2,19 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ChevronRight,
   Clock,
   Copy,
   FileText,
   Globe,
   GripVertical,
   Mail,
-  Pencil,
+  MousePointerClick,
   Play,
   Plus,
   Power,
   RefreshCw,
-  Trash2,
   Webhook,
-  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type DragEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -26,8 +25,8 @@ import {
   WorkflowStatusBadge,
   useToast,
 } from '../components/UiStates';
-import { StepFormModal } from '../features/builder/StepFormModal';
-import { TriggerFormModal } from '../features/builder/TriggerFormModal';
+import { StepInspectorForm } from '../features/builder/StepFormModal';
+import { TriggerInspectorForm } from '../features/builder/TriggerFormModal';
 import { API_BASE_URL, ApiError } from '../services/apiClient';
 import { workflowApi } from '../services/workflowApi';
 import {
@@ -41,19 +40,32 @@ import {
   type WorkflowResponseDto,
 } from '../types/api';
 
+type InspectorSelection =
+  | { kind: 'none' }
+  | { kind: 'new-step'; actionType: ActionType }
+  | { kind: 'edit-step'; stepId: number }
+  | { kind: 'new-trigger'; triggerType: TriggerType }
+  | { kind: 'edit-trigger'; triggerId: number };
+
 function summarizeStep(step: StepResponseDto): string {
   try {
     const parsed = JSON.parse(step.configJson) as Record<string, unknown>;
     if (step.actionType === ActionType.WriteLog) {
-      return `message: "${String(parsed.message ?? '')}"`;
+      return String(parsed.message ?? 'Record log entry');
     }
     if (step.actionType === ActionType.CallApi) {
       return `${String(parsed.method ?? 'GET')} ${String(parsed.url ?? '')}`;
     }
-    return `to: ${String(parsed.to ?? '')} | subject: "${String(parsed.subject ?? '')}"`;
+    return String(parsed.subject ?? parsed.to ?? 'Send email');
   } catch {
     return step.configJson;
   }
+}
+
+function getStepClass(actionType: ActionType): string {
+  if (actionType === ActionType.CallApi) return 'is-api';
+  if (actionType === ActionType.SendEmail) return 'is-email';
+  return 'is-log';
 }
 
 function getStepIcon(actionType: ActionType) {
@@ -99,13 +111,8 @@ export function WorkflowBuilderPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [stepModalOpen, setStepModalOpen] = useState(false);
-  const [editingStep, setEditingStep] = useState<StepResponseDto | null>(null);
-  const [stepModalError, setStepModalError] = useState<string | null>(null);
-
-  const [triggerModalOpen, setTriggerModalOpen] = useState(false);
-  const [editingTrigger, setEditingTrigger] = useState<TriggerResponseDto | null>(null);
-  const [triggerModalError, setTriggerModalError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
+  const [inspectorError, setInspectorError] = useState<string | null>(null);
 
   const [deleteStepTarget, setDeleteStepTarget] = useState<StepResponseDto | null>(null);
   const [deleteTriggerTarget, setDeleteTriggerTarget] = useState<TriggerResponseDto | null>(null);
@@ -145,6 +152,11 @@ export function WorkflowBuilderPage() {
   }, [loadAll]);
 
   const webhookBaseUrl = API_BASE_URL || window.location.origin;
+
+  const editingStep =
+    selection.kind === 'edit-step' ? steps.find((s) => s.id === selection.stepId) ?? null : null;
+  const editingTrigger =
+    selection.kind === 'edit-trigger' ? triggers.find((t) => t.id === selection.triggerId) ?? null : null;
 
   const persistReorder = async (nextSteps: StepResponseDto[]) => {
     const previous = steps;
@@ -198,7 +210,7 @@ export function WorkflowBuilderPage() {
 
   const handleSaveStep = async (payload: { actionType: ActionType; configJson: string }) => {
     setBusy(true);
-    setStepModalError(null);
+    setInspectorError(null);
     try {
       if (editingStep) {
         const updated = await workflowApi.updateStep(workflowId, editingStep.id, {
@@ -216,12 +228,11 @@ export function WorkflowBuilderPage() {
           configJson: payload.configJson,
         });
         setSteps((prev) => [...prev, created].sort((a, b) => a.order - b.order));
+        setSelection({ kind: 'edit-step', stepId: created.id });
         notify('Step added.');
       }
-      setStepModalOpen(false);
-      setEditingStep(null);
     } catch (err) {
-      setStepModalError(err instanceof ApiError ? err.message : 'Failed to save step.');
+      setInspectorError(err instanceof ApiError ? err.message : 'Failed to save step.');
     } finally {
       setBusy(false);
     }
@@ -234,6 +245,9 @@ export function WorkflowBuilderPage() {
       await workflowApi.deleteStep(workflowId, deleteStepTarget.id);
       const remaining = steps.filter((s) => s.id !== deleteStepTarget.id);
       setSteps(remaining);
+      if (selection.kind === 'edit-step' && selection.stepId === deleteStepTarget.id) {
+        setSelection({ kind: 'none' });
+      }
       setDeleteStepTarget(null);
       notify('Step deleted.');
       if (remaining.length > 0 && remaining.some((s, idx) => s.order !== idx)) {
@@ -254,7 +268,7 @@ export function WorkflowBuilderPage() {
 
   const handleSaveTrigger = async (payload: { triggerType: TriggerType; configJson: string }) => {
     setBusy(true);
-    setTriggerModalError(null);
+    setInspectorError(null);
     try {
       if (editingTrigger) {
         const updated = await workflowApi.updateTrigger(workflowId, editingTrigger.id, payload);
@@ -263,12 +277,11 @@ export function WorkflowBuilderPage() {
       } else {
         const created = await workflowApi.createTrigger(workflowId, payload);
         setTriggers((prev) => [...prev, created]);
+        setSelection({ kind: 'edit-trigger', triggerId: created.id });
         notify('Trigger added.');
       }
-      setTriggerModalOpen(false);
-      setEditingTrigger(null);
     } catch (err) {
-      setTriggerModalError(err instanceof ApiError ? err.message : 'Failed to save trigger.');
+      setInspectorError(err instanceof ApiError ? err.message : 'Failed to save trigger.');
     } finally {
       setBusy(false);
     }
@@ -280,6 +293,9 @@ export function WorkflowBuilderPage() {
     try {
       await workflowApi.deleteTrigger(workflowId, deleteTriggerTarget.id);
       setTriggers((prev) => prev.filter((t) => t.id !== deleteTriggerTarget.id));
+      if (selection.kind === 'edit-trigger' && selection.triggerId === deleteTriggerTarget.id) {
+        setSelection({ kind: 'none' });
+      }
       notify('Trigger deleted.');
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to delete trigger.', 'error');
@@ -328,7 +344,7 @@ export function WorkflowBuilderPage() {
     }
   };
 
-  if (loading) return <LoadingState message="Loading workflow builder..." />;
+  if (loading) return <LoadingState message="Loading workflow studio..." />;
   if (error || !workflow) {
     return (
       <div className="form-stack">
@@ -343,32 +359,23 @@ export function WorkflowBuilderPage() {
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-header" style={{ marginBottom: 16 }}>
         <div>
+          <nav className="breadcrumb" aria-label="Breadcrumb">
+            <Link to="/workflows">Workflows</Link>
+            <ChevronRight size={13} />
+            <span>{workflow.name}</span>
+          </nav>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Link to="/workflows" className="btn btn-ghost btn-icon btn-sm" aria-label="Back to workflows">
-              <ArrowLeft size={16} />
-            </Link>
             <h1>{workflow.name}</h1>
             <WorkflowStatusBadge status={workflow.status} />
           </div>
-          <p className="page-subtitle">
-            Sequential pipeline — drag steps or use arrows to reorder atomically.
-          </p>
         </div>
 
         <div className="actions-row">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadAll()} disabled={busy}>
-            <RefreshCw size={14} />
-            <span>Reload</span>
-          </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleToggleStatus()} disabled={busy}>
-            <Power size={14} color={workflow.status === WorkflowStatus.Active ? 'var(--success)' : 'var(--text-muted)'} />
-            <span>{workflow.status === WorkflowStatus.Active ? 'Deactivate' : 'Activate'}</span>
-          </button>
           <button
             type="button"
-            className="btn btn-primary btn-sm"
+            className="btn btn-secondary btn-sm"
             disabled={busy || workflow.status !== WorkflowStatus.Active || steps.length === 0}
             title={
               workflow.status !== WorkflowStatus.Active
@@ -380,13 +387,21 @@ export function WorkflowBuilderPage() {
             onClick={() => void handleRun()}
           >
             <Play size={14} />
-            <span>Run Workflow</span>
+            <span>Run Test</span>
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadAll()} disabled={busy}>
+            <RefreshCw size={14} />
+            <span>Reload</span>
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleToggleStatus()} disabled={busy}>
+            <Power size={14} />
+            <span>{workflow.status === WorkflowStatus.Active ? 'Deactivate' : 'Activate'}</span>
           </button>
         </div>
       </div>
 
       {workflow.status !== WorkflowStatus.Active && (
-        <div className="alert alert-warning" style={{ marginBottom: 18 }}>
+        <div className="alert alert-warning" style={{ marginBottom: 16 }}>
           <span>
             This workflow is currently <strong>{workflow.status === WorkflowStatus.Draft ? 'Draft' : 'Inactive'}</strong>. Only{' '}
             <strong>Active</strong> workflows can execute via Manual, Webhook, or Schedule triggers.
@@ -394,241 +409,347 @@ export function WorkflowBuilderPage() {
         </div>
       )}
 
-      <div className="builder-pipeline">
-        {/* Triggers Node */}
-        <section className="pipeline-node trigger-node" aria-label="Triggers">
-          <div className="node-top">
-            <div className="node-identity">
-              <span className="node-icon node-icon-trigger">
-                <Zap size={17} />
-              </span>
-              <div>
-                <div style={{ fontWeight: 600 }}>Triggers</div>
-                <div className="field-hint">Manual run is always available when Active.</div>
-              </div>
+      <div className="builder-studio">
+        {/* Left Palette */}
+        <aside className="builder-palette" aria-label="Node palette">
+          <div className="palette-section">
+            <h2 className="palette-heading">Triggers</h2>
+            <div className="palette-list">
+              <button
+                type="button"
+                className="palette-item"
+                onClick={() => {
+                  setInspectorError(null);
+                  setSelection({ kind: 'new-trigger', triggerType: TriggerType.Schedule });
+                }}
+              >
+                <span className="node-icon node-icon-schedule">
+                  <Clock size={16} />
+                </span>
+                <span>
+                  <span className="palette-item-title">Schedule</span>
+                  <span className="palette-item-desc">Run on a cron schedule</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="palette-item"
+                onClick={() => {
+                  setInspectorError(null);
+                  setSelection({ kind: 'new-trigger', triggerType: TriggerType.Webhook });
+                }}
+              >
+                <span className="node-icon node-icon-webhook">
+                  <Webhook size={16} />
+                </span>
+                <span>
+                  <span className="palette-item-title">Webhook</span>
+                  <span className="palette-item-desc">Receive external requests</span>
+                </span>
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setEditingTrigger(null);
-                setTriggerModalError(null);
-                setTriggerModalOpen(true);
-              }}
-            >
-              <Plus size={14} />
-              <span>Add Trigger</span>
-            </button>
           </div>
 
-          {triggers.length === 0 ? (
-            <div className="field-hint" style={{ marginTop: 12 }}>
-              No automatic triggers configured yet. Add a Schedule (Cron) or Webhook trigger.
+          <div className="palette-section">
+            <h2 className="palette-heading">Actions</h2>
+            <div className="palette-list">
+              <button
+                type="button"
+                className="palette-item"
+                onClick={() => {
+                  setInspectorError(null);
+                  setSelection({ kind: 'new-step', actionType: ActionType.WriteLog });
+                }}
+              >
+                <span className="node-icon node-icon-log">
+                  <FileText size={16} />
+                </span>
+                <span>
+                  <span className="palette-item-title">Write Log</span>
+                  <span className="palette-item-desc">Record a log message</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="palette-item"
+                onClick={() => {
+                  setInspectorError(null);
+                  setSelection({ kind: 'new-step', actionType: ActionType.CallApi });
+                }}
+              >
+                <span className="node-icon node-icon-api">
+                  <Globe size={16} />
+                </span>
+                <span>
+                  <span className="palette-item-title">Call API</span>
+                  <span className="palette-item-desc">Make an HTTP request</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="palette-item"
+                onClick={() => {
+                  setInspectorError(null);
+                  setSelection({ kind: 'new-step', actionType: ActionType.SendEmail });
+                }}
+              >
+                <span className="node-icon node-icon-email">
+                  <Mail size={16} />
+                </span>
+                <span>
+                  <span className="palette-item-title">Send Email</span>
+                  <span className="palette-item-desc">Send via SMTP</span>
+                </span>
+              </button>
             </div>
+          </div>
+        </aside>
+
+        {/* Center Dotted Canvas */}
+        <section className="builder-canvas" aria-label="Workflow pipeline canvas">
+          {triggers.length === 0 ? (
+            <button
+              type="button"
+              className="canvas-node"
+              style={{ borderStyle: 'dashed', textAlign: 'left' }}
+              onClick={() => {
+                setInspectorError(null);
+                setSelection({ kind: 'new-trigger', triggerType: TriggerType.Schedule });
+              }}
+            >
+              <div className="canvas-node-head">
+                <div className="canvas-node-left">
+                  <span className="node-icon node-icon-schedule">
+                    <Plus size={16} />
+                  </span>
+                  <div>
+                    <div className="canvas-node-title">Add Trigger (optional)</div>
+                    <div className="canvas-node-sub">Manual run works when Active</div>
+                  </div>
+                </div>
+              </div>
+            </button>
           ) : (
-            <div style={{ marginTop: 12 }}>
-              {triggers.map((trigger) => (
-                <div key={trigger.id} className="trigger-item">
-                  <div className="node-top">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {trigger.triggerType === TriggerType.Schedule ? (
-                        <Clock size={15} color="var(--info)" />
-                      ) : (
-                        <Webhook size={15} color="#a5b4fc" />
+            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+              {triggers.map((trigger) => {
+                const isSelected = selection.kind === 'edit-trigger' && selection.triggerId === trigger.id;
+                const isSchedule = trigger.triggerType === TriggerType.Schedule;
+                return (
+                  <div
+                    key={trigger.id}
+                    className={`canvas-node ${isSchedule ? 'is-schedule' : 'is-webhook'} ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => {
+                      setInspectorError(null);
+                      setSelection({ kind: 'edit-trigger', triggerId: trigger.id });
+                    }}
+                  >
+                    <div className="canvas-node-head">
+                      <div className="canvas-node-left">
+                        <span className={`node-icon ${isSchedule ? 'node-icon-schedule' : 'node-icon-webhook'}`}>
+                          {isSchedule ? <Clock size={16} /> : <Webhook size={16} />}
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="canvas-node-title">{TRIGGER_TYPE_LABELS[trigger.triggerType]} Trigger</div>
+                          <div className="canvas-node-sub">
+                            {isSchedule ? `(${getCronText(trigger.configJson)})` : `POST /api/webhooks/${trigger.id}`}
+                          </div>
+                        </div>
+                      </div>
+                      {!isSchedule && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-icon btn-sm"
+                          title="Copy webhook URL"
+                          aria-label="Copy webhook URL"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void copyWebhookUrl(trigger.id);
+                          }}
+                        >
+                          <Copy size={13} />
+                        </button>
                       )}
-                      <strong>{TRIGGER_TYPE_LABELS[trigger.triggerType]}</strong>
-                      <span className="field-hint">#{trigger.id}</span>
                     </div>
-                    <div className="actions-row">
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {steps.map((step, index) => {
+            const isSelected = selection.kind === 'edit-step' && selection.stepId === step.id;
+            return (
+              <div key={step.id} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                <div className="canvas-connector" aria-hidden="true">
+                  <div className="canvas-connector-line" />
+                  <ArrowDown size={13} />
+                </div>
+
+                <div
+                  className={`canvas-node ${getStepClass(step.actionType)} ${isSelected ? 'is-selected' : ''} ${dragIndex === index ? 'dragging' : ''} ${dragOverIndex === index ? 'drag-over' : ''}`}
+                  draggable={!reordering}
+                  onDragStart={(e) => handleDragStart(e, index)}
+                  onDragOver={(e) => handleDragOver(e, index)}
+                  onDragLeave={() => setDragOverIndex(null)}
+                  onDrop={(e) => handleDrop(e, index)}
+                  onDragEnd={() => {
+                    setDragIndex(null);
+                    setDragOverIndex(null);
+                  }}
+                  onClick={() => {
+                    setInspectorError(null);
+                    setSelection({ kind: 'edit-step', stepId: step.id });
+                  }}
+                >
+                  <div className="canvas-node-head">
+                    <div className="canvas-node-left">
+                      <GripVertical size={14} color="var(--text-dim)" aria-hidden="true" style={{ flexShrink: 0 }} />
+                      {getStepIcon(step.actionType)}
+                      <div style={{ minWidth: 0 }}>
+                        <div className="canvas-node-title">{ACTION_TYPE_LABELS[step.actionType]}</div>
+                        <div className="canvas-node-sub" title={summarizeStep(step)}>
+                          {summarizeStep(step)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="canvas-node-actions">
                       <button
                         type="button"
                         className="btn btn-ghost btn-icon btn-sm"
-                        title="Edit trigger"
-                        onClick={() => {
-                          setEditingTrigger(trigger);
-                          setTriggerModalError(null);
-                          setTriggerModalOpen(true);
+                        style={{ padding: 4 }}
+                        disabled={index === 0 || reordering}
+                        title="Move up"
+                        aria-label="Move step up"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveStep(index, index - 1);
                         }}
-                        aria-label="Edit trigger"
                       >
-                        <Pencil size={14} />
+                        <ArrowUp size={13} />
                       </button>
                       <button
                         type="button"
-                        className="btn btn-danger-outline btn-icon btn-sm"
-                        title="Delete trigger"
-                        onClick={() => setDeleteTriggerTarget(trigger)}
-                        aria-label="Delete trigger"
+                        className="btn btn-ghost btn-icon btn-sm"
+                        style={{ padding: 4 }}
+                        disabled={index === steps.length - 1 || reordering}
+                        title="Move down"
+                        aria-label="Move step down"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveStep(index, index + 1);
+                        }}
                       >
-                        <Trash2 size={14} />
+                        <ArrowDown size={13} />
                       </button>
                     </div>
                   </div>
-
-                  {trigger.triggerType === TriggerType.Schedule && (
-                    <div className="node-summary">cron: {getCronText(trigger.configJson)} (UTC)</div>
-                  )}
-
-                  {trigger.triggerType === TriggerType.Webhook && (
-                    <>
-                      <div className="webhook-url-row">
-                        <input
-                          className="input"
-                          readOnly
-                          value={`${webhookBaseUrl}/api/webhooks/${trigger.id}`}
-                          aria-label="Webhook URL"
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => void copyWebhookUrl(trigger.id)}
-                        >
-                          <Copy size={14} />
-                          <span>Copy</span>
-                        </button>
-                      </div>
-                      <div className="field-hint" style={{ marginTop: 6 }}>
-                        Secret is stored securely (BCrypt hash) and cannot be displayed again. Edit this trigger to replace the secret.
-                      </div>
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Sequential Steps */}
-        {steps.map((step, index) => (
-          <div key={step.id} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <div className="pipeline-connector" aria-hidden="true">
-              <div className="pipeline-connector-line" />
-              <ArrowDown size={14} />
-            </div>
-
-            <div
-              className={`pipeline-node step-node ${dragIndex === index ? 'dragging' : ''} ${dragOverIndex === index ? 'drag-over' : ''}`}
-              draggable={!reordering}
-              onDragStart={(e) => handleDragStart(e, index)}
-              onDragOver={(e) => handleDragOver(e, index)}
-              onDragLeave={() => setDragOverIndex(null)}
-              onDrop={(e) => handleDrop(e, index)}
-              onDragEnd={() => {
-                setDragIndex(null);
-                setDragOverIndex(null);
-              }}
-            >
-              <div className="node-top">
-                <div className="node-identity">
-                  <GripVertical size={16} color="var(--text-dim)" aria-hidden="true" />
-                  {getStepIcon(step.actionType)}
-                  <div>
-                    <div style={{ fontWeight: 600 }}>
-                      Step {index + 1}: {ACTION_TYPE_LABELS[step.actionType]}
-                    </div>
-                    <div className="field-hint">
-                      Order {step.order} · ID #{step.id}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="actions-row">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-icon btn-sm"
-                    disabled={index === 0 || reordering}
-                    onClick={() => moveStep(index, index - 1)}
-                    title="Move up"
-                    aria-label="Move step up"
-                  >
-                    <ArrowUp size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-icon btn-sm"
-                    disabled={index === steps.length - 1 || reordering}
-                    onClick={() => moveStep(index, index + 1)}
-                    title="Move down"
-                    aria-label="Move step down"
-                  >
-                    <ArrowDown size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon btn-sm"
-                    onClick={() => {
-                      setEditingStep(step);
-                      setStepModalError(null);
-                      setStepModalOpen(true);
-                    }}
-                    title="Edit step"
-                    aria-label="Edit step"
-                  >
-                    <Pencil size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline btn-icon btn-sm"
-                    onClick={() => setDeleteStepTarget(step)}
-                    title="Delete step"
-                    aria-label="Delete step"
-                  >
-                    <Trash2 size={14} />
-                  </button>
                 </div>
               </div>
+            );
+          })}
 
-              <div className="node-summary">{summarizeStep(step)}</div>
-            </div>
+          <div className="canvas-connector" aria-hidden="true">
+            <div className="canvas-connector-line" />
+            <ArrowDown size={13} />
           </div>
-        ))}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setInspectorError(null);
+              setSelection({ kind: 'new-step', actionType: ActionType.CallApi });
+            }}
+          >
+            <Plus size={14} />
+            <span>Add Step</span>
+          </button>
+        </section>
 
-        {/* Add Step Footer */}
-        <div className="pipeline-connector" aria-hidden="true">
-          <div className="pipeline-connector-line" />
-          <ArrowDown size={14} />
-        </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setEditingStep(null);
-            setStepModalError(null);
-            setStepModalOpen(true);
-          }}
-        >
-          <Plus size={16} />
-          <span>Add Step</span>
-        </button>
+        {/* Right Inspector */}
+        <aside className="builder-inspector" aria-label="Node configuration">
+          {selection.kind === 'new-step' && (
+            <StepInspectorForm
+              key={`new-step-${selection.actionType}`}
+              editingStep={null}
+              initialActionType={selection.actionType}
+              busy={busy}
+              serverError={inspectorError}
+              onSave={(payload) => void handleSaveStep(payload)}
+              onCancel={() => {
+                setSelection({ kind: 'none' });
+                setInspectorError(null);
+              }}
+            />
+          )}
+
+          {selection.kind === 'edit-step' && editingStep && (
+            <StepInspectorForm
+              key={`edit-step-${editingStep.id}-${editingStep.order}`}
+              editingStep={editingStep}
+              busy={busy}
+              serverError={inspectorError}
+              onSave={(payload) => void handleSaveStep(payload)}
+              onCancel={() => {
+                setSelection({ kind: 'none' });
+                setInspectorError(null);
+              }}
+              onDelete={() => setDeleteStepTarget(editingStep)}
+            />
+          )}
+
+          {selection.kind === 'new-trigger' && (
+            <TriggerInspectorForm
+              key={`new-trigger-${selection.triggerType}`}
+              editingTrigger={null}
+              initialTriggerType={selection.triggerType}
+              webhookBaseUrl={webhookBaseUrl}
+              onCopyWebhookUrl={(tid) => void copyWebhookUrl(tid)}
+              busy={busy}
+              serverError={inspectorError}
+              onSave={(payload) => void handleSaveTrigger(payload)}
+              onCancel={() => {
+                setSelection({ kind: 'none' });
+                setInspectorError(null);
+              }}
+            />
+          )}
+
+          {selection.kind === 'edit-trigger' && editingTrigger && (
+            <TriggerInspectorForm
+              key={`edit-trigger-${editingTrigger.id}`}
+              editingTrigger={editingTrigger}
+              webhookBaseUrl={webhookBaseUrl}
+              onCopyWebhookUrl={(tid) => void copyWebhookUrl(tid)}
+              busy={busy}
+              serverError={inspectorError}
+              onSave={(payload) => void handleSaveTrigger(payload)}
+              onCancel={() => {
+                setSelection({ kind: 'none' });
+                setInspectorError(null);
+              }}
+              onDelete={() => setDeleteTriggerTarget(editingTrigger)}
+            />
+          )}
+
+          {(selection.kind === 'none' ||
+            (selection.kind === 'edit-step' && !editingStep) ||
+            (selection.kind === 'edit-trigger' && !editingTrigger)) && (
+            <div className="center-state" style={{ padding: '44px 12px' }}>
+              <span className="node-icon node-icon-webhook">
+                <MousePointerClick size={18} />
+              </span>
+              <strong style={{ color: 'var(--text)', fontSize: 14 }}>Configuration Inspector</strong>
+              <span style={{ fontSize: 12.5 }}>
+                Select a trigger or step on the canvas to edit it, or pick a node from the left palette to add one.
+              </span>
+            </div>
+          )}
+        </aside>
       </div>
-
-      {stepModalOpen && (
-        <StepFormModal
-          editingStep={editingStep}
-          busy={busy}
-          serverError={stepModalError}
-          onSave={(payload) => void handleSaveStep(payload)}
-          onCancel={() => {
-            setStepModalOpen(false);
-            setEditingStep(null);
-            setStepModalError(null);
-          }}
-        />
-      )}
-
-      {triggerModalOpen && (
-        <TriggerFormModal
-          editingTrigger={editingTrigger}
-          busy={busy}
-          serverError={triggerModalError}
-          onSave={(payload) => void handleSaveTrigger(payload)}
-          onCancel={() => {
-            setTriggerModalOpen(false);
-            setEditingTrigger(null);
-            setTriggerModalError(null);
-          }}
-        />
-      )}
 
       {deleteStepTarget && (
         <ConfirmModal

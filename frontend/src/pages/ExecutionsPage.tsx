@@ -21,7 +21,7 @@ import {
   type WorkflowResponseDto,
 } from '../types/api';
 
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 12;
 
 export function ExecutionsPage() {
   const { notify } = useToast();
@@ -91,182 +91,196 @@ export function ExecutionsPage() {
   };
 
   const totalPages = Math.max(1, Math.ceil((result?.totalCount ?? 0) / PAGE_SIZE));
+  const pageNumbers = Array.from({ length: Math.min(totalPages, 7) }, (_, idx) => idx + 1);
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1>Execution History</h1>
-          <p className="page-subtitle">Track runs across Manual, Webhook, and Schedule triggers.</p>
+          <h1>Executions</h1>
+          <p className="page-subtitle">Track the status of your workflow executions</p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadExecutions()}>
-          <RefreshCw size={14} />
-          <span>Refresh</span>
-        </button>
       </div>
 
-      <div className="filter-bar">
-        <div className="form-field">
-          <label htmlFor="exec-workflow">Workflow</label>
+      <div className="card card-flush">
+        <div className="table-toolbar">
           <select
             id="exec-workflow"
             className="select"
+            aria-label="Filter by workflow"
             value={workflowFilter}
             onChange={(e) => {
               setWorkflowFilter(e.target.value);
               setPage(1);
             }}
           >
-            <option value="all">All workflows</option>
+            <option value="all">All Workflows</option>
             {workflows.map((wf) => (
               <option key={wf.id} value={wf.id}>
                 {wf.name}
               </option>
             ))}
           </select>
-        </div>
 
-        <div className="form-field">
-          <label htmlFor="exec-status">Status</label>
           <select
             id="exec-status"
             className="select"
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
               setPage(1);
             }}
           >
-            <option value="all">All statuses</option>
+            <option value="all">All Status</option>
             <option value={ExecutionStatus.Running}>Running</option>
             <option value={ExecutionStatus.Success}>Success</option>
             <option value={ExecutionStatus.Failed}>Failed</option>
             <option value={ExecutionStatus.Cancelled}>Cancelled</option>
           </select>
-        </div>
 
-        <div className="form-field">
-          <label htmlFor="exec-from">From</label>
           <input
             id="exec-from"
             type="date"
             className="input"
+            aria-label="From date"
+            title="From date"
             value={fromDate}
             onChange={(e) => {
               setFromDate(e.target.value);
               setPage(1);
             }}
           />
-        </div>
 
-        <div className="form-field">
-          <label htmlFor="exec-to">To</label>
           <input
             id="exec-to"
             type="date"
             className="input"
+            aria-label="To date"
+            title="To date"
             value={toDate}
             onChange={(e) => {
               setToDate(e.target.value);
               setPage(1);
             }}
           />
+
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            style={{ marginLeft: 'auto' }}
+            onClick={() => void loadExecutions()}
+          >
+            <RefreshCw size={14} />
+            <span>Refresh</span>
+          </button>
         </div>
-      </div>
 
-      {loading ? (
-        <LoadingState message="Loading execution history..." />
-      ) : error ? (
-        <ErrorAlert message={error} onRetry={() => void loadExecutions()} />
-      ) : !result || result.items.length === 0 ? (
-        <EmptyState
-          title="No executions match your filters"
-          description="Try clearing filters or run an active workflow."
-        />
-      ) : (
-        <>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Workflow</th>
-                  <th>Trigger</th>
-                  <th>Status</th>
-                  <th>Started</th>
-                  <th>Completed</th>
-                  <th>Duration</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.items.map((exec) => (
-                  <tr key={exec.id}>
-                    <td>#{exec.id}</td>
-                    <td>
-                      <Link to={`/workflows/${exec.workflowId}/builder`}>{exec.workflowName}</Link>
-                    </td>
-                    <td>{TRIGGER_TYPE_LABELS[exec.triggerType]}</td>
-                    <td>
-                      <ExecutionStatusBadge status={exec.status} />
-                    </td>
-                    <td>{formatDateTime(exec.startedAt)}</td>
-                    <td>{formatDateTime(exec.completedAt)}</td>
-                    <td>{formatDuration(exec.startedAt, exec.completedAt)}</td>
-                    <td>
-                      <div className="actions-row" style={{ justifyContent: 'flex-end' }}>
-                        {exec.status === ExecutionStatus.Running && (
-                          <button
-                            type="button"
-                            className="btn btn-danger-outline btn-sm"
-                            disabled={cancellingId === exec.id}
-                            onClick={() => void handleCancel(exec.id)}
-                          >
-                            <StopCircle size={13} />
-                            <span>Cancel</span>
-                          </button>
-                        )}
-                        <Link to={`/executions/${exec.id}`} className="btn btn-secondary btn-sm">
-                          Detail
-                        </Link>
-                      </div>
-                    </td>
+        {loading ? (
+          <LoadingState message="Loading execution history..." />
+        ) : error ? (
+          <div style={{ padding: 20 }}>
+            <ErrorAlert message={error} onRetry={() => void loadExecutions()} />
+          </div>
+        ) : !result || result.items.length === 0 ? (
+          <div style={{ padding: 24 }}>
+            <EmptyState
+              title="No executions match your filters"
+              description="Try clearing filters or run an active workflow."
+            />
+          </div>
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Workflow</th>
+                    <th>Trigger</th>
+                    <th>Status</th>
+                    <th>Started At</th>
+                    <th>Duration</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="pagination">
-            <span>
-              Total: {result.totalCount} execution{result.totalCount === 1 ? '' : 's'}
-            </span>
-            <div className="actions-row">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                <ChevronLeft size={14} />
-                <span>Prev</span>
-              </button>
-              <span>
-                Page {page} / {totalPages}
-              </span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              >
-                <span>Next</span>
-                <ChevronRight size={14} />
-              </button>
+                </thead>
+                <tbody>
+                  {result.items.map((exec) => (
+                    <tr key={exec.id}>
+                      <td style={{ fontWeight: 600 }}>#{exec.id}</td>
+                      <td>
+                        <Link to={`/workflows/${exec.workflowId}/builder`} style={{ fontWeight: 500, color: 'var(--text)' }}>
+                          {exec.workflowName}
+                        </Link>
+                      </td>
+                      <td>{TRIGGER_TYPE_LABELS[exec.triggerType]}</td>
+                      <td>
+                        <ExecutionStatusBadge status={exec.status} />
+                      </td>
+                      <td>{formatDateTime(exec.startedAt)}</td>
+                      <td>{formatDuration(exec.startedAt, exec.completedAt)}</td>
+                      <td>
+                        <div className="actions-row" style={{ justifyContent: 'flex-end' }}>
+                          {exec.status === ExecutionStatus.Running && (
+                            <button
+                              type="button"
+                              className="btn btn-danger-outline btn-sm"
+                              disabled={cancellingId === exec.id}
+                              onClick={() => void handleCancel(exec.id)}
+                            >
+                              <StopCircle size={13} />
+                              <span>Cancel</span>
+                            </button>
+                          )}
+                          <Link to={`/executions/${exec.id}`} className="btn btn-view btn-sm">
+                            View
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-        </>
-      )}
+
+            <div className="table-footer">
+              <span>
+                Total: {result.totalCount} execution{result.totalCount === 1 ? '' : 's'}
+              </span>
+              <div className="page-buttons">
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={page <= 1}
+                  aria-label="Previous page"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                {pageNumbers.map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    className={`page-btn ${num === page ? 'active' : ''}`}
+                    onClick={() => setPage(num)}
+                  >
+                    {num}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={page >= totalPages}
+                  aria-label="Next page"
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -6,6 +6,7 @@ import {
   Play,
   Plus,
   Power,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,11 +25,11 @@ import { ApiError } from '../services/apiClient';
 import { workflowApi } from '../services/workflowApi';
 import {
   WorkflowStatus,
-  formatDateTime,
+  formatShortDate,
   type WorkflowResponseDto,
 } from '../types/api';
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 8;
 
 export function WorkflowsPage() {
   const { user } = useAuth();
@@ -80,6 +81,7 @@ export function WorkflowsPage() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pageItems = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pageNumbers = Array.from({ length: totalPages }, (_, idx) => idx + 1);
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault();
@@ -176,7 +178,7 @@ export function WorkflowsPage() {
       <div className="page-header">
         <div>
           <h1>Workflows</h1>
-          <p className="page-subtitle">Create, configure, toggle, and run sequential automation pipelines.</p>
+          <p className="page-subtitle">Manage and organize your workflows</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
           <Plus size={16} />
@@ -184,25 +186,28 @@ export function WorkflowsPage() {
         </button>
       </div>
 
-      <div className="filter-bar">
-        <div className="form-field search-field">
-          <label htmlFor="wf-search">Search</label>
-          <input
-            id="wf-search"
-            className="input"
-            placeholder="Filter by workflow name..."
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-          />
-        </div>
-        <div className="form-field">
-          <label htmlFor="wf-status">Status</label>
+      <div className="card card-flush">
+        <div className="table-toolbar">
+          <div className="input-icon-wrap search-grow">
+            <span className="input-icon-left">
+              <Search size={16} />
+            </span>
+            <input
+              id="wf-search"
+              className="input input-with-icon"
+              aria-label="Search workflows"
+              placeholder="Search workflows..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
           <select
             id="wf-status"
             className="select"
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => {
               const val = e.target.value;
@@ -210,144 +215,164 @@ export function WorkflowsPage() {
               setPage(1);
             }}
           >
-            <option value="all">All statuses</option>
+            <option value="all">All Status</option>
             <option value={WorkflowStatus.Active}>Active</option>
             <option value={WorkflowStatus.Draft}>Draft</option>
             <option value={WorkflowStatus.Inactive}>Inactive</option>
           </select>
         </div>
-      </div>
 
-      {pageItems.length === 0 ? (
-        <EmptyState
-          title="No workflows found"
-          description={
-            workflows.length === 0
-              ? 'Create your first workflow to start automating tasks.'
-              : 'Try adjusting your search or status filter.'
-          }
-          action={
-            workflows.length === 0 ? (
-              <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
-                <Plus size={16} />
-                <span>Create Workflow</span>
-              </button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Status</th>
-                  {user?.isAdmin && <th>Owner</th>}
-                  <th>Created</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pageItems.map((wf) => (
-                  <tr key={wf.id}>
-                    <td>
-                      <Link to={`/workflows/${wf.id}/builder`} style={{ fontWeight: 600 }}>
-                        {wf.name}
-                      </Link>
-                      <div className="field-hint">ID #{wf.id}</div>
-                    </td>
-                    <td>
-                      <WorkflowStatusBadge status={wf.status} />
-                    </td>
-                    {user?.isAdmin && <td>{wf.ownerEmail ?? `User #${wf.userId}`}</td>}
-                    <td>{formatDateTime(wf.createdAt)}</td>
-                    <td>
-                      <div className="actions-row" style={{ justifyContent: 'flex-end' }}>
-                        <Link to={`/workflows/${wf.id}/builder`} className="btn btn-secondary btn-sm">
-                          <GitBranch size={13} />
-                          <span>Builder</span>
-                        </Link>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={busyId === wf.id || wf.status !== WorkflowStatus.Active}
-                          title={wf.status === WorkflowStatus.Active ? 'Run workflow now' : 'Activate workflow first'}
-                          onClick={() => void handleRun(wf)}
-                        >
-                          <Play size={13} />
-                          <span>Run</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-icon btn-sm"
-                          disabled={busyId === wf.id}
-                          title={wf.status === WorkflowStatus.Active ? 'Deactivate' : 'Activate'}
-                          onClick={() => void handleToggleStatus(wf)}
-                          aria-label={wf.status === WorkflowStatus.Active ? 'Deactivate workflow' : 'Activate workflow'}
-                        >
-                          <Power size={14} color={wf.status === WorkflowStatus.Active ? 'var(--success)' : 'var(--text-muted)'} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon btn-sm"
-                          title="Rename"
-                          onClick={() => {
-                            setRenameTarget(wf);
-                            setRenameValue(wf.name);
-                          }}
-                          aria-label="Rename workflow"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline btn-icon btn-sm"
-                          title="Delete"
-                          onClick={() => setDeleteTarget(wf)}
-                          aria-label="Delete workflow"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </td>
+        {pageItems.length === 0 ? (
+          <div style={{ padding: 24 }}>
+            <EmptyState
+              title="No workflows found"
+              description={
+                workflows.length === 0
+                  ? 'Create your first workflow to start automating tasks.'
+                  : 'Try adjusting your search or status filter.'
+              }
+              action={
+                workflows.length === 0 ? (
+                  <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+                    <Plus size={16} />
+                    <span>New Workflow</span>
+                  </button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Status</th>
+                    {user?.isAdmin && <th>Owner</th>}
+                    <th>Created At</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="pagination">
-            <span>
-              Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} of{' '}
-              {filtered.length}
-            </span>
-            <div className="actions-row">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                <ChevronLeft size={14} />
-                <span>Prev</span>
-              </button>
-              <span>
-                Page {safePage} / {totalPages}
-              </span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              >
-                <span>Next</span>
-                <ChevronRight size={14} />
-              </button>
+                </thead>
+                <tbody>
+                  {pageItems.map((wf) => (
+                    <tr key={wf.id}>
+                      <td>
+                        <div className="wf-name-cell">
+                          <span className="wf-row-icon" aria-hidden="true">
+                            <GitBranch size={16} />
+                          </span>
+                          <div>
+                            <Link to={`/workflows/${wf.id}/builder`} className="wf-row-title">
+                              {wf.name}
+                            </Link>
+                            <span className="field-hint">ID #{wf.id}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <WorkflowStatusBadge status={wf.status} />
+                      </td>
+                      {user?.isAdmin && <td>{wf.ownerEmail ?? `User #${wf.userId}`}</td>}
+                      <td>{formatShortDate(wf.createdAt)}</td>
+                      <td>
+                        <div className="actions-row" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            disabled={busyId === wf.id || wf.status !== WorkflowStatus.Active}
+                            title={wf.status === WorkflowStatus.Active ? 'Run workflow' : 'Activate workflow first'}
+                            aria-label="Run workflow"
+                            onClick={() => void handleRun(wf)}
+                          >
+                            <Play size={15} />
+                          </button>
+                          <Link
+                            to={`/workflows/${wf.id}/builder`}
+                            className="btn btn-ghost btn-icon btn-sm"
+                            title="Open in Builder"
+                            aria-label="Open in Builder"
+                          >
+                            <Pencil size={15} />
+                          </Link>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            disabled={busyId === wf.id}
+                            title={wf.status === WorkflowStatus.Active ? 'Deactivate' : 'Activate'}
+                            aria-label={wf.status === WorkflowStatus.Active ? 'Deactivate workflow' : 'Activate workflow'}
+                            onClick={() => void handleToggleStatus(wf)}
+                          >
+                            <Power size={15} color={wf.status === WorkflowStatus.Active ? 'var(--success)' : 'var(--text-muted)'} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ fontSize: 12 }}
+                            onClick={() => {
+                              setRenameTarget(wf);
+                              setRenameValue(wf.name);
+                            }}
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            style={{ color: 'var(--danger-text)' }}
+                            title="Delete"
+                            aria-label="Delete workflow"
+                            onClick={() => setDeleteTarget(wf)}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-        </>
-      )}
+
+            <div className="table-footer">
+              <span>
+                Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} of{' '}
+                {filtered.length} workflows
+              </span>
+              <div className="page-buttons">
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={safePage <= 1}
+                  aria-label="Previous page"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                {pageNumbers.map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    className={`page-btn ${num === safePage ? 'active' : ''}`}
+                    onClick={() => setPage(num)}
+                  >
+                    {num}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={safePage >= totalPages}
+                  aria-label="Next page"
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
 
       {createOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="create-wf-title">
@@ -365,7 +390,7 @@ export function WorkflowsPage() {
                   id="new-wf-name"
                   className="input"
                   maxLength={200}
-                  placeholder="e.g. Daily API Health Report"
+                  placeholder="e.g. Daily Email Report"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   autoFocus
