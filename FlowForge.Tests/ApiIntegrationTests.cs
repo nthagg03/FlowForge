@@ -165,9 +165,107 @@ public class ApiIntegrationTests
         var okWhResp = await client.SendAsync(okWhReq);
         Assert.Equal(HttpStatusCode.Accepted, okWhResp.StatusCode);
 
+        // 6b. Update Webhook trigger secret -> old secret fails (401), new secret succeeds (202)
+        var updateTrResp = await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/triggers/{trigger.Id}", new
+        {
+            triggerType = TriggerType.Webhook,
+            configJson = "{\"secret\":\"rotated-webhook-secret\"}"
+        });
+        Assert.Equal(HttpStatusCode.OK, updateTrResp.StatusCode);
+
+        using var oldWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
+        oldWhReq.Headers.Add("X-Webhook-Secret", "my-webhook-secret-999");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(oldWhReq)).StatusCode);
+
+        using var newWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
+        newWhReq.Headers.Add("X-Webhook-Secret", "rotated-webhook-secret");
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(newWhReq)).StatusCode);
+
+        // 6c. Refresh token rotation & logout revocation
+        Assert.False(string.IsNullOrWhiteSpace(authA.RefreshToken));
+        var refreshResp = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = authA.RefreshToken });
+        Assert.Equal(HttpStatusCode.OK, refreshResp.StatusCode);
+        var refreshedA = (await refreshResp.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+        Assert.NotEqual(authA.RefreshToken, refreshedA.RefreshToken);
+
+        // Reusing rotated refresh token -> 401
+        var reuseResp = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = authA.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, reuseResp.StatusCode);
+
+        // Logout revokes new refresh token -> 204, then refresh -> 401
+        var logoutResp = await clientA.PostAsJsonAsync("/api/auth/logout", new { refreshToken = refreshedA.RefreshToken });
+        Assert.Equal(HttpStatusCode.NoContent, logoutResp.StatusCode);
+        var afterLogoutRefresh = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = refreshedA.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, afterLogoutRefresh.StatusCode);
+
+        // 6d. Cancel completed execution -> 409 Conflict; User B cancel -> 403 Forbidden
+        Assert.Equal(HttpStatusCode.Conflict, (await clientA.PostAsync($"/api/executions/{execution.Id}/cancel", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsync($"/api/executions/{execution.Id}/cancel", null)).StatusCode);
+
+        // 6e. Verify Data Protection keys were persisted to SQLite/EF Core DataProtectionKeys table
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.True(await db.DataProtectionKeys.AnyAsync());
+        }
+
         // 7. Deleting step with logs returns 409; deleting workflow cascades cleanly (204)
         Assert.Equal(HttpStatusCode.Conflict, (await clientA.DeleteAsync($"/api/workflows/{wf.Id}/steps/{step1.Id}")).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await clientA.DeleteAsync($"/api/workflows/{wf.Id}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task StartupMigration_EncryptsLegacyPlaintextStepsAndHashesLegacyWebhookSecrets()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port);
+        using var client = factory.CreateClient();
+
+        int legacyStepId;
+        int legacyTriggerId;
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var admin = await db.Users.SingleAsync(u => u.Email == "admin@test.local");
+            var wf = new FlowForge.Models.Entities.Workflow("Legacy Plaintext Flow", admin.Id)
+            {
+                Status = WorkflowStatus.Active
+            };
+            db.Workflows.Add(wf);
+            await db.SaveChangesAsync();
+
+            var legacyStep = new FlowForge.Models.Entities.Step(wf.Id, 0, "{\"message\":\"legacy plaintext\"}", ActionType.WriteLog);
+            var legacyTrigger = new FlowForge.Models.Entities.Trigger(wf.Id, "{\"secret\":\"legacy-plain-secret\"}", TriggerType.Webhook);
+            db.Steps.Add(legacyStep);
+            db.Triggers.Add(legacyTrigger);
+            await db.SaveChangesAsync();
+            legacyStepId = legacyStep.Id;
+            legacyTriggerId = legacyTrigger.Id;
+
+            // Run AutomationStartupService again to simulate restart migrating legacy rows
+            var startup = scope.ServiceProvider.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+                .OfType<AutomationStartupService>()
+                .Single();
+            await startup.StartAsync(CancellationToken.None);
+        }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var migratedStep = await db.Steps.AsNoTracking().SingleAsync(s => s.Id == legacyStepId);
+            Assert.StartsWith(ConfigProtectionService.EncryptedPrefix, migratedStep.ConfigJson);
+            Assert.DoesNotContain("legacy plaintext", migratedStep.ConfigJson);
+
+            var migratedTrigger = await db.Triggers.AsNoTracking().SingleAsync(t => t.Id == legacyTriggerId);
+            Assert.DoesNotContain("legacy-plain-secret", migratedTrigger.ConfigJson);
+            Assert.Contains("\"secretHash\":\"$2", migratedTrigger.ConfigJson);
+        }
+
+        // Legacy webhook secret still authenticates after being hashed!
+        using var whReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{legacyTriggerId}");
+        whReq.Headers.Add("X-Webhook-Secret", "legacy-plain-secret");
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(whReq)).StatusCode);
     }
 
     private sealed class FlowForgeWebApplicationFactory : WebApplicationFactory<Program>, IAsyncDisposable

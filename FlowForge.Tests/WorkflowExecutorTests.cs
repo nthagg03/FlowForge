@@ -16,6 +16,7 @@ public class WorkflowExecutorTests
     private readonly Mock<IExecutionRepository> _executionRepo = new();
     private readonly Mock<IActionHandlerResolver> _handlerResolver = new();
     private readonly Mock<IConfigProtectionService> _configProtection = new();
+    private readonly ExecutionCancellationRegistry _cancellationRegistry = new();
     private readonly List<StepExecutionLog> _createdLogs = [];
 
     private WorkflowExecutor CreateSut()
@@ -46,6 +47,7 @@ public class WorkflowExecutorTests
             _executionRepo.Object,
             _handlerResolver.Object,
             _configProtection.Object,
+            _cancellationRegistry,
             NullLogger<WorkflowExecutor>.Instance,
             TimeProvider.System);
     }
@@ -264,5 +266,36 @@ public class WorkflowExecutorTests
 
         Assert.Equal(ExecutionStatus.Failed, execution.Status);
         Assert.Equal(4000, _createdLogs[0].ErrorMessage?.Length);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CancelledViaRegistry_MarksStepAndExecutionCancelled()
+    {
+        var step1 = new Step(1, 0, "{}", ActionType.CallApi) { Id = 1 };
+        var step2 = new Step(1, 1, "{}", ActionType.WriteLog) { Id = 2 };
+        _workflowRepo.Setup(r => r.GetWorkflowWithStepsAsync(1)).ReturnsAsync(CreateActiveWorkflow(step1, step2));
+
+        var started = new TaskCompletionSource();
+        var handler = new Mock<IActionHandler>();
+        handler
+            .Setup(h => h.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, CancellationToken ct) =>
+            {
+                started.SetResult();
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                return ActionExecutionResult.Succeeded("never");
+            });
+        _handlerResolver.Setup(r => r.GetHandler(ActionType.CallApi)).Returns(handler.Object);
+
+        var runTask = CreateSut().ExecuteAsync(1, TriggerType.Manual);
+        await started.Task;
+        Assert.True(_cancellationRegistry.TryCancel(100));
+
+        var execution = await runTask;
+
+        Assert.Equal(ExecutionStatus.Cancelled, execution.Status);
+        Assert.Single(_createdLogs);
+        Assert.Equal(ExecutionStatus.Cancelled, _createdLogs[0].Status);
+        Assert.False(_cancellationRegistry.TryCancel(100));
     }
 }

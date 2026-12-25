@@ -8,7 +8,7 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
 - **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
 - **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
-- **Automated Verification & Packaging**: 87 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode and live MailKit SMTP wire delivery), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI.
+- **Automated Verification & Packaging**: 92 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, JWT refresh/logout rotation, legacy plaintext migration, and execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI.
 
 ---
 
@@ -143,7 +143,7 @@ sequenceDiagram
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
 - **Real SMTP Delivery (`SendEmailActionHandler`)**:
   - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
-  - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries transient 4xx SMTP and network/timeout errors.
+  - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries explicit transient 4xx SMTP rejections and TCP connect failures (`SocketException`), while **not** auto-retrying uncertain timeouts or mid-stream I/O drops to prevent duplicate email delivery.
 - **Schedule Triggers (Cron)**:
   - Backed by Hangfire with SQL Server storage (`DefaultConnection`) and Hangfire Dashboard at `/hangfire` (local requests only by default).
   - Recurring jobs (`schedule-trigger-{triggerId}`) are automatically registered, updated, or removed whenever a trigger or workflow is created, edited, activated/deactivated, or deleted, and reconciled on startup.
@@ -153,7 +153,8 @@ sequenceDiagram
 ### 5. Authentication & Ownership Authorization (JWT + BCrypt)
 - **JWT Bearer Authentication**:
   - `POST /api/auth/register` hashes passwords with BCrypt (`BCrypt.Net-Next`) and always creates accounts with `UserRole.User`.
-  - `POST /api/auth/login` verifies credentials and returns a signed HMAC-SHA256 JWT access token (60-minute expiry by default).
+  - `POST /api/auth/login` verifies credentials and returns a signed HMAC-SHA256 JWT access token (60-minute expiry) plus a 7-day refresh token stored as a SHA-256 hash in SQL Server (`RefreshTokens`).
+  - `POST /api/auth/refresh` rotates refresh tokens (revoking the old token and issuing a new pair); `POST /api/auth/logout` revokes the refresh token.
   - An initial `Admin` account is seeded automatically at startup when `SeedAdmin:Email` and `SeedAdmin:Password` are configured.
 - **Ownership & Role-Based Access**:
   - Workflows belong to a `User` via foreign key `UserId` (`Users.Id`). `CreateWorkflowDto` no longer accepts `CreatedBy`; ownership is taken directly from the authenticated JWT.
@@ -163,8 +164,8 @@ sequenceDiagram
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
 ### 6. Secret & Configuration Protection
-- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values and request bodies (`***`) in responses. Configure `DataProtection:KeyDirectory` to persist keys across container restarts in Production.
-- **Hashed Webhook Secrets**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses.
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values and request bodies (`***`) in responses.
+- **Hashed Webhook Secrets & Legacy Migration**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
 - **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
 
 ---
@@ -174,8 +175,10 @@ sequenceDiagram
 ### Auth
 | Method | Route | Description |
 |---|---|---|
-| `POST` | `/api/auth/register` | Register a new `User` account (BCrypt password hash) and return JWT (`201 Created`) |
-| `POST` | `/api/auth/login` | Authenticate with email/password and return JWT (`200 OK`) |
+| `POST` | `/api/auth/register` | Register a new `User` account (BCrypt password hash) and return JWT + refresh token (`201 Created`) |
+| `POST` | `/api/auth/login` | Authenticate with email/password and return JWT + refresh token (`200 OK`) |
+| `POST` | `/api/auth/refresh` | Rotate a valid refresh token for a new JWT + refresh token (`200 OK`) |
+| `POST` | `/api/auth/logout` | Revoke a refresh token (`[Authorize]`, `204 No Content`) |
 | `GET` | `/api/auth/me` | Return current authenticated user claims (`[Authorize]`) |
 
 ### Workflows (`[Authorize]`)
@@ -217,7 +220,8 @@ sequenceDiagram
 | Method | Route | Description |
 |---|---|---|
 | `GET` | `/api/workflows/{workflowId}/executions` | Get paginated executions for a workflow (newest first, `page` & `pageSize`) |
-| `GET` | `/api/executions/{id}` | Get execution details with chronological step logs |
+| `GET` | `/api/executions/{id}` | Get execution details with chronological step logs (`0 = Running`, `1 = Success`, `2 = Failed`, `3 = Cancelled`) |
+| `POST` | `/api/executions/{id}/cancel` | Request cancellation of an active `Running` execution (`202 Accepted`; `409` if not running) |
 
 ---
 

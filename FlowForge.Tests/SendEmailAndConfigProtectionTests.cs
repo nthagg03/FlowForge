@@ -82,6 +82,49 @@ public class SendEmailAndConfigProtectionTests
     }
 
     [Fact]
+    public async Task SendEmailActionHandler_TimeoutOrMidStreamIo_IsNonRetryableToPreventDuplicateEmail()
+    {
+        var timeoutSender = new Mock<IEmailSender>();
+        timeoutSender
+            .Setup(s => s.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OperationCanceledException("SMTP timed out"));
+
+        var ioSender = new Mock<IEmailSender>();
+        ioSender
+            .Setup(s => s.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("Connection reset after DATA"));
+
+        var options = Options.Create(new SmtpOptions { Host = "smtp.local", From = "noreply@flowforge.local" });
+
+        var timeoutResult = await new SendEmailActionHandler(timeoutSender.Object, options, NullLogger<SendEmailActionHandler>.Instance)
+            .ExecuteAsync("{\"to\":\"user@example.com\",\"subject\":\"Hi\",\"body\":\"Hello\"}");
+        var ioResult = await new SendEmailActionHandler(ioSender.Object, options, NullLogger<SendEmailActionHandler>.Instance)
+            .ExecuteAsync("{\"to\":\"user@example.com\",\"subject\":\"Hi\",\"body\":\"Hello\"}");
+
+        Assert.False(timeoutResult.Success);
+        Assert.False(timeoutResult.IsRetryable);
+        Assert.False(ioResult.Success);
+        Assert.False(ioResult.IsRetryable);
+    }
+
+    [Fact]
+    public async Task SendEmailActionHandler_SocketConnectFailure_IsRetryable()
+    {
+        var sender = new Mock<IEmailSender>();
+        sender
+            .Setup(s => s.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new SocketException((int)SocketError.ConnectionRefused));
+
+        var options = Options.Create(new SmtpOptions { Host = "smtp.local", From = "noreply@flowforge.local" });
+        var handler = new SendEmailActionHandler(sender.Object, options, NullLogger<SendEmailActionHandler>.Instance);
+
+        var result = await handler.ExecuteAsync("{\"to\":\"user@example.com\",\"subject\":\"Hi\",\"body\":\"Hello\"}");
+
+        Assert.False(result.Success);
+        Assert.True(result.IsRetryable);
+    }
+
+    [Fact]
     public async Task MailKitEmailSender_SendsRealSmtpMessageToLocalServer()
     {
         await using var smtpServer = new LocalTestSmtpServer();
