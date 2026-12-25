@@ -34,6 +34,58 @@ public class ExecutionsController : ControllerBase
     }
 
     /// <summary>
+    /// GET /api/executions
+    /// Returns paginated executions accessible to the current user, with optional filters.
+    /// </summary>
+    [HttpGet("api/executions")]
+    public async Task<ActionResult<PagedResultDto<ExecutionListItemDto>>> GetExecutions(
+        [FromQuery] int? workflowId = null,
+        [FromQuery] ExecutionStatus? status = null,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20)
+    {
+        if (status.HasValue && !Enum.IsDefined(status.Value))
+        {
+            throw new BadRequestException("Execution status is not supported.");
+        }
+
+        if (workflowId.HasValue)
+        {
+            var workflow = await _workflowService.GetWorkflowByIdAsync(workflowId.Value);
+            if (workflow is null)
+            {
+                throw new NotFoundException($"Workflow {workflowId.Value} not found.");
+            }
+        }
+
+        pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
+        page = Math.Clamp(page, 1, MaxPage);
+
+        var userId = _currentUserService.IsAdmin ? (int?)null : _currentUserService.UserId;
+        var (items, totalCount) = await _executionRepository.GetExecutionsAsync(
+            userId, workflowId, status, from, to, page, pageSize);
+
+        return Ok(new PagedResultDto<ExecutionListItemDto>
+        {
+            Items = items.Select(e => new ExecutionListItemDto
+            {
+                Id = e.Id,
+                WorkflowId = e.WorkflowId,
+                WorkflowName = e.Workflow.Name,
+                TriggerType = e.TriggerType,
+                Status = e.Status,
+                StartedAt = e.StartedAt,
+                CompletedAt = e.CompletedAt
+            }).ToList(),
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        });
+    }
+
+    /// <summary>
     /// GET /api/workflows/{workflowId}/executions
     /// Returns paginated executions for a workflow, newest first.
     /// 404 if the workflow does not exist.

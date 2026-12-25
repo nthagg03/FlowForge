@@ -59,7 +59,11 @@ public class StepService : IStepService
 
     public async Task<Step?> UpdateStepAsync(int workflowId, int id, UpdateStepDto stepDto)
     {
-        ValidateStep(stepDto.Order, stepDto.ActionType, stepDto.ConfigJson);
+        if (stepDto.Order < 0)
+        {
+            throw new BadRequestException("Order must be zero or greater.");
+        }
+
         await EnsureWorkflowAccessAsync(workflowId);
 
         var step = await _stepRepository.GetStepByIdAsync(workflowId, id);
@@ -68,6 +72,12 @@ public class StepService : IStepService
             return null;
         }
 
+        var effectiveConfig = step.ActionType == ActionType.CallApi && stepDto.ActionType == ActionType.CallApi
+            ? _configProtection.MergeRedactedStepConfig(stepDto.ActionType, step.ConfigJson, stepDto.ConfigJson)
+            : stepDto.ConfigJson;
+
+        ValidateStep(stepDto.Order, stepDto.ActionType, effectiveConfig);
+
         if (await _stepRepository.IsOrderInUseAsync(workflowId, stepDto.Order, id))
         {
             throw new StepOrderConflictException();
@@ -75,9 +85,31 @@ public class StepService : IStepService
 
         step.Order = stepDto.Order;
         step.ActionType = stepDto.ActionType;
-        step.ConfigJson = ProtectConfigOrThrow(stepDto.ConfigJson);
+        step.ConfigJson = ProtectConfigOrThrow(effectiveConfig);
 
         return await _stepRepository.UpdateStepAsync(step);
+    }
+
+    public async Task<List<Step>> ReorderStepsAsync(int workflowId, List<int> stepIds)
+    {
+        await EnsureWorkflowAccessAsync(workflowId);
+
+        var existing = await _stepRepository.GetStepsByWorkflowIdAsync(workflowId);
+        var existingIds = existing.Select(s => s.Id).ToHashSet();
+
+        if (stepIds.Count != existing.Count ||
+            stepIds.Distinct().Count() != stepIds.Count ||
+            stepIds.Any(id => !existingIds.Contains(id)))
+        {
+            throw new BadRequestException("StepIds must contain every step of the workflow exactly once.");
+        }
+
+        if (stepIds.Count == 0)
+        {
+            return existing;
+        }
+
+        return await _stepRepository.ReorderStepsAsync(workflowId, stepIds);
     }
 
     public async Task<bool> DeleteStepAsync(int workflowId, int id)

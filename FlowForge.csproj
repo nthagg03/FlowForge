@@ -9,10 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="FlowForge.Tests\**" />
-    <Content Remove="FlowForge.Tests\**" />
-    <EmbeddedResource Remove="FlowForge.Tests\**" />
-    <None Remove="FlowForge.Tests\**" />
+    <Compile Remove="FlowForge.Tests\**;frontend\**" />
+    <Content Remove="FlowForge.Tests\**;frontend\**" />
+    <EmbeddedResource Remove="FlowForge.Tests\**;frontend\**" />
+    <None Remove="FlowForge.Tests\**;frontend\**" />
   </ItemGroup>
 
   <ItemGroup>

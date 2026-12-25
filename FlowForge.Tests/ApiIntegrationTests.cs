@@ -317,6 +317,126 @@ public class ApiIntegrationTests
         Assert.Equal(ExecutionStatus.Cancelled, detail.StepLogs[0].Status);
     }
 
+    [Fact]
+    public async Task Phase8Apis_CorsDashboardReorderSecretPreservationAndGlobalExecutions_WorkCorrectly()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory("Development", smtp.Port);
+        using var client = factory.CreateClient();
+
+        // 1. CORS preflight allows configured frontend origin
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/workflows");
+        preflight.Headers.Add("Origin", "http://localhost:5173");
+        preflight.Headers.Add("Access-Control-Request-Method", "POST");
+        preflight.Headers.Add("Access-Control-Request-Headers", "authorization,content-type");
+        var corsResp = await client.SendAsync(preflight);
+        Assert.Equal("http://localhost:5173", corsResp.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        // 2. Register Alice & Bob, login Admin
+        var regA = await client.PostAsJsonAsync("/api/auth/register", new { email = "alice8@example.com", password = "Password@123" });
+        var authA = (await regA.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+        var regB = await client.PostAsJsonAsync("/api/auth/register", new { email = "bob8@example.com", password = "Password@123" });
+        var authB = (await regB.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+        var loginAdmin = await client.PostAsJsonAsync("/api/auth/login", new { email = "admin@test.local", password = "Admin@123456" });
+        var authAdmin = (await loginAdmin.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+
+        using var clientA = factory.CreateClient();
+        clientA.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authA.AccessToken);
+        using var clientB = factory.CreateClient();
+        clientB.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authB.AccessToken);
+        using var clientAdmin = factory.CreateClient();
+        clientAdmin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authAdmin.AccessToken);
+
+        // 3. Alice creates workflow with 3 steps (including CallApi with secret header/body/query)
+        var wf = (await (await clientA.PostAsJsonAsync("/api/workflows", new { name = "Phase8 Builder Flow" }))
+            .Content.ReadFromJsonAsync<WorkflowResponseDto>())!;
+        var s1 = (await (await clientA.PostAsJsonAsync($"/api/workflows/{wf.Id}/steps", new
+        {
+            order = 0,
+            actionType = ActionType.WriteLog,
+            configJson = "{\"message\":\"step-one\"}"
+        })).Content.ReadFromJsonAsync<StepResponseDto>())!;
+        var s2 = (await (await clientA.PostAsJsonAsync($"/api/workflows/{wf.Id}/steps", new
+        {
+            order = 1,
+            actionType = ActionType.WriteLog,
+            configJson = "{\"message\":\"step-two\"}"
+        })).Content.ReadFromJsonAsync<StepResponseDto>())!;
+        var s3 = (await (await clientA.PostAsJsonAsync($"/api/workflows/{wf.Id}/steps", new
+        {
+            order = 2,
+            actionType = ActionType.CallApi,
+            configJson = "{\"url\":\"https://api.example.com/hook?api_key=real-key\",\"method\":\"POST\",\"headers\":{\"Authorization\":\"Bearer real-token\"},\"body\":\"real-body\"}"
+        })).Content.ReadFromJsonAsync<StepResponseDto>())!;
+
+        // 4. Atomic reorder swaps 3 steps cleanly without 409
+        var reorderResp = await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/steps/reorder", new
+        {
+            stepIds = new[] { s3.Id, s1.Id, s2.Id }
+        });
+        Assert.Equal(HttpStatusCode.OK, reorderResp.StatusCode);
+        var reordered = (await reorderResp.Content.ReadFromJsonAsync<List<StepResponseDto>>())!;
+        Assert.Equal([s3.Id, s1.Id, s2.Id], reordered.Select(x => x.Id).ToArray());
+        Assert.Equal([0, 1, 2], reordered.Select(x => x.Order).ToArray());
+
+        // Invalid reorder (missing step) -> 400; Bob reorder -> 403
+        Assert.Equal(HttpStatusCode.BadRequest, (await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/steps/reorder", new { stepIds = new[] { s1.Id, s2.Id } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PutAsJsonAsync($"/api/workflows/{wf.Id}/steps/reorder", new { stepIds = new[] { s1.Id, s2.Id, s3.Id } })).StatusCode);
+
+        // 5. Editing CallApi with redacted "***" preserves original secrets in DB
+        var updateRedacted = await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/steps/{s3.Id}", new
+        {
+            order = 0,
+            actionType = ActionType.CallApi,
+            configJson = s3.ConfigJson.Replace("POST", "PUT")
+        });
+        Assert.Equal(HttpStatusCode.OK, updateRedacted.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var protector = scope.ServiceProvider.GetRequiredService<IConfigProtectionService>();
+            var dbStep = await db.Steps.SingleAsync(x => x.Id == s3.Id);
+            var plaintext = protector.Unprotect(dbStep.ConfigJson);
+            Assert.Contains("PUT", plaintext);
+            Assert.Contains("real-key", plaintext);
+            Assert.Contains("real-token", plaintext);
+            Assert.Contains("real-body", plaintext);
+        }
+
+        // Remove CallApi step before running offline, then activate and run
+        await clientA.DeleteAsync($"/api/workflows/{wf.Id}/steps/{s3.Id}");
+        await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}", new { name = "Phase8 Builder Flow", status = WorkflowStatus.Active });
+        var runResp = await clientA.PostAsync($"/api/workflows/{wf.Id}/run", null);
+        Assert.Equal(HttpStatusCode.OK, runResp.StatusCode);
+
+        // 6. Dashboard summary is scoped per user vs Admin
+        var summaryA = (await clientA.GetFromJsonAsync<DashboardSummaryDto>("/api/dashboard/summary"))!;
+        Assert.Equal(1, summaryA.TotalWorkflows);
+        Assert.Equal(1, summaryA.ActiveWorkflows);
+        Assert.Equal(1, summaryA.TotalExecutions);
+        Assert.Equal(1, summaryA.SuccessExecutions);
+        Assert.Single(summaryA.RecentExecutions);
+
+        var summaryB = (await clientB.GetFromJsonAsync<DashboardSummaryDto>("/api/dashboard/summary"))!;
+        Assert.Equal(0, summaryB.TotalWorkflows);
+        Assert.Equal(0, summaryB.TotalExecutions);
+
+        var summaryAdmin = (await clientAdmin.GetFromJsonAsync<DashboardSummaryDto>("/api/dashboard/summary"))!;
+        Assert.True(summaryAdmin.TotalWorkflows >= 1);
+        Assert.True(summaryAdmin.TotalExecutions >= 1);
+
+        // 7. Global executions list with filtering and ownership isolation
+        var listA = (await clientA.GetFromJsonAsync<PagedResultDto<ExecutionListItemDto>>(
+            $"/api/executions?workflowId={wf.Id}&status={(int)ExecutionStatus.Success}&page=1&pageSize=10"))!;
+        Assert.Equal(1, listA.TotalCount);
+        Assert.Single(listA.Items);
+        Assert.Equal("Phase8 Builder Flow", listA.Items[0].WorkflowName);
+
+        var listB = (await clientB.GetFromJsonAsync<PagedResultDto<ExecutionListItemDto>>("/api/executions?page=1&pageSize=10"))!;
+        Assert.Equal(0, listB.TotalCount);
+        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/executions?workflowId={wf.Id}")).StatusCode);
+    }
+
     private sealed class BlockingTestActionHandler(TaskCompletionSource started) : FlowForge.Services.ExecutionEngine.IActionHandler
     {
         public ActionType ActionType => ActionType.WriteLog;
@@ -361,6 +481,7 @@ public class ApiIntegrationTests
             builder.UseSetting("Smtp:Port", _smtpPort.ToString());
             builder.UseSetting("Smtp:UseSsl", "false");
             builder.UseSetting("Smtp:From", "noreply@flowforge.local");
+            builder.UseSetting("Cors:AllowedOrigins:0", "http://localhost:5173");
 
             builder.ConfigureTestServices(services =>
             {
@@ -378,6 +499,9 @@ public class ApiIntegrationTests
 
                 services.RemoveAll<IScheduleSyncService>();
                 services.AddSingleton(Mock.Of<IScheduleSyncService>());
+
+                services.RemoveAll<IRecurringJobManager>();
+                services.AddSingleton(Mock.Of<IRecurringJobManager>());
 
                 _extraServices?.Invoke(services);
 

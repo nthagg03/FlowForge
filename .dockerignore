@@ -5,6 +5,7 @@ obj/
 .vs/
 .vscode/
 FlowForge.Tests/
+frontend/
 *.user
 *.suo
 *.log

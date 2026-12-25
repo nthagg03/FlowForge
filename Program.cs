@@ -126,6 +126,21 @@ builder.Services.AddHealthChecks();
 
 builder.Services.AddControllers();
 
+// CORS for frontend origins (Development default: http://localhost:5173; Production via Cors__AllowedOrigins__0)
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("Frontend", policy =>
+    {
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins)
+                .AllowAnyHeader()
+                .AllowAnyMethod();
+        }
+    });
+});
+
 var app = builder.Build();
 
 // Optional automatic migration on startup (enabled in Docker Compose via Database__AutoMigrate=true)
@@ -150,6 +165,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
+app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapHealthChecks("/health");

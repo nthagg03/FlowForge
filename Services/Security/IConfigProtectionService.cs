@@ -8,5 +8,6 @@ public interface IConfigProtectionService
     string Unprotect(string storedValue);
     string HashWebhookTriggerConfig(string configJson);
     string RedactStepConfig(ActionType actionType, string storedConfigJson);
+    string MergeRedactedStepConfig(ActionType actionType, string existingStoredConfigJson, string incomingConfigJson);
     string RedactTriggerConfig(TriggerType triggerType, string storedConfigJson);
 }

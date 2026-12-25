@@ -1,4 +1,5 @@
 using FlowForge.Data;
+using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
@@ -59,6 +60,110 @@ public class ExecutionRepository : IExecutionRepository
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
+    }
+
+    public async Task<(List<WorkflowExecution> Items, int TotalCount)> GetExecutionsAsync(
+        int? userId,
+        int? workflowId,
+        ExecutionStatus? status,
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        int page,
+        int pageSize)
+    {
+        var query = _dbContext.WorkflowExecutions
+            .Include(e => e.Workflow)
+            .AsQueryable();
+
+        if (userId.HasValue)
+        {
+            query = query.Where(e => e.Workflow.UserId == userId.Value);
+        }
+
+        if (workflowId.HasValue)
+        {
+            query = query.Where(e => e.WorkflowId == workflowId.Value);
+        }
+
+        if (status.HasValue)
+        {
+            query = query.Where(e => e.Status == status.Value);
+        }
+
+        if (fromUtc.HasValue)
+        {
+            query = query.Where(e => e.StartedAt >= fromUtc.Value);
+        }
+
+        if (toUtc.HasValue)
+        {
+            query = query.Where(e => e.StartedAt <= toUtc.Value);
+        }
+
+        var totalCount = await query.CountAsync();
+        var items = await query
+            .OrderByDescending(e => e.StartedAt)
+            .ThenByDescending(e => e.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync();
+
+        return (items, totalCount);
+    }
+
+    public async Task<DashboardSummaryDto> GetDashboardSummaryAsync(int? userId)
+    {
+        var workflowsQuery = _dbContext.Workflows.AsQueryable();
+        var executionsQuery = _dbContext.WorkflowExecutions.Include(e => e.Workflow).AsQueryable();
+
+        if (userId.HasValue)
+        {
+            workflowsQuery = workflowsQuery.Where(w => w.UserId == userId.Value);
+            executionsQuery = executionsQuery.Where(e => e.Workflow.UserId == userId.Value);
+        }
+
+        var workflowCounts = await workflowsQuery
+            .GroupBy(w => w.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync();
+
+        var executionCounts = await executionsQuery
+            .GroupBy(e => e.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync();
+
+        var recent = await executionsQuery
+            .OrderByDescending(e => e.StartedAt)
+            .ThenByDescending(e => e.Id)
+            .Take(10)
+            .Select(e => new ExecutionListItemDto
+            {
+                Id = e.Id,
+                WorkflowId = e.WorkflowId,
+                WorkflowName = e.Workflow.Name,
+                TriggerType = e.TriggerType,
+                Status = e.Status,
+                StartedAt = e.StartedAt,
+                CompletedAt = e.CompletedAt
+            })
+            .ToListAsync();
+
+        int WfCount(WorkflowStatus status) => workflowCounts.FirstOrDefault(x => x.Status == status)?.Count ?? 0;
+        int ExecCount(ExecutionStatus status) => executionCounts.FirstOrDefault(x => x.Status == status)?.Count ?? 0;
+
+        return new DashboardSummaryDto
+        {
+            TotalWorkflows = workflowCounts.Sum(x => x.Count),
+            ActiveWorkflows = WfCount(WorkflowStatus.Active),
+            InactiveWorkflows = WfCount(WorkflowStatus.Inactive),
+            DraftWorkflows = WfCount(WorkflowStatus.Draft),
+            TotalExecutions = executionCounts.Sum(x => x.Count),
+            RunningExecutions = ExecCount(ExecutionStatus.Running),
+            SuccessExecutions = ExecCount(ExecutionStatus.Success),
+            FailedExecutions = ExecCount(ExecutionStatus.Failed),
+            CancelledExecutions = ExecCount(ExecutionStatus.Cancelled),
+            RecentExecutions = recent
+        };
     }
 
     /// <summary>

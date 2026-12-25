@@ -9,6 +9,7 @@ public interface IStepRepository
     Task<Step> CreateStepAsync(Step step);
     Task<Step> UpdateStepAsync(Step step);
     Task<bool> DeleteStepAsync(Step step);
+    Task<List<Step>> ReorderStepsAsync(int workflowId, IReadOnlyList<int> orderedStepIds);
     Task<bool> IsOrderInUseAsync(int workflowId, int order, int? excludedStepId = null);
     Task<bool> HasExecutionHistoryAsync(int stepId);
 }

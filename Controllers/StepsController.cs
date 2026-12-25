@@ -42,6 +42,13 @@ public class StepsController : ControllerBase
         return step is null ? NotFound() : Ok(ToResponseDto(step));
     }
 
+    [HttpPut("reorder")]
+    public async Task<ActionResult<IEnumerable<StepResponseDto>>> ReorderSteps(int workflowId, ReorderStepsDto dto)
+    {
+        var steps = await _stepService.ReorderStepsAsync(workflowId, dto.StepIds);
+        return Ok(steps.Select(ToResponseDto));
+    }
+
     [HttpPut("{id:int}")]
     public async Task<ActionResult<StepResponseDto>> UpdateStep(int workflowId, int id, UpdateStepDto stepDto)
     {

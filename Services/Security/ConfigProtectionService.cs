@@ -110,6 +110,96 @@ public class ConfigProtectionService : IConfigProtectionService
         }
     }
 
+    public string MergeRedactedStepConfig(
+        ActionType actionType,
+        string existingStoredConfigJson,
+        string incomingConfigJson)
+    {
+        if (actionType != ActionType.CallApi)
+        {
+            return incomingConfigJson;
+        }
+
+        string existingPlaintext;
+        try
+        {
+            existingPlaintext = Unprotect(existingStoredConfigJson);
+        }
+        catch (CryptographicException)
+        {
+            return incomingConfigJson;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(existingPlaintext) is not JsonObject existingObj ||
+                JsonNode.Parse(incomingConfigJson) is not JsonObject incomingObj)
+            {
+                return incomingConfigJson;
+            }
+
+            var existingHeadersKey = existingObj.Select(kvp => kvp.Key)
+                .FirstOrDefault(k => string.Equals(k, "headers", StringComparison.OrdinalIgnoreCase));
+            var existingHeaders = existingHeadersKey is not null ? existingObj[existingHeadersKey] as JsonObject : null;
+
+            foreach (var key in incomingObj.Select(kvp => kvp.Key).ToList())
+            {
+                if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase) &&
+                    incomingObj[key] is JsonObject incomingHeaders &&
+                    existingHeaders is not null)
+                {
+                    foreach (var headerKey in incomingHeaders.Select(kvp => kvp.Key).ToList())
+                    {
+                        if (incomingHeaders[headerKey] is JsonValue val &&
+                            val.TryGetValue<string>(out var strVal) &&
+                            strVal == "***")
+                        {
+                            var matchKey = existingHeaders.Select(kvp => kvp.Key)
+                                .FirstOrDefault(k => string.Equals(k, headerKey, StringComparison.OrdinalIgnoreCase));
+                            if (matchKey is not null && existingHeaders[matchKey] is JsonValue existingVal)
+                            {
+                                incomingHeaders[headerKey] = existingVal.DeepClone();
+                            }
+                        }
+                    }
+                }
+                else if (string.Equals(key, "body", StringComparison.OrdinalIgnoreCase) &&
+                    incomingObj[key] is JsonValue bodyVal &&
+                    bodyVal.TryGetValue<string>(out var bodyStr) &&
+                    bodyStr == "***")
+                {
+                    var existingBodyKey = existingObj.Select(kvp => kvp.Key)
+                        .FirstOrDefault(k => string.Equals(k, "body", StringComparison.OrdinalIgnoreCase));
+                    if (existingBodyKey is not null && existingObj[existingBodyKey] is JsonValue existingBodyVal)
+                    {
+                        incomingObj[key] = existingBodyVal.DeepClone();
+                    }
+                }
+                else if (string.Equals(key, "url", StringComparison.OrdinalIgnoreCase) &&
+                    incomingObj[key] is JsonValue urlVal &&
+                    urlVal.TryGetValue<string>(out var incomingUrl) &&
+                    incomingUrl.Contains("***", StringComparison.Ordinal))
+                {
+                    var existingUrlKey = existingObj.Select(kvp => kvp.Key)
+                        .FirstOrDefault(k => string.Equals(k, "url", StringComparison.OrdinalIgnoreCase));
+                    if (existingUrlKey is not null &&
+                        existingObj[existingUrlKey] is JsonValue existingUrlVal &&
+                        existingUrlVal.TryGetValue<string>(out var existingUrl) &&
+                        string.Equals(RedactSensitiveQueryParams(existingUrl), incomingUrl, StringComparison.Ordinal))
+                    {
+                        incomingObj[key] = existingUrlVal.DeepClone();
+                    }
+                }
+            }
+
+            return incomingObj.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return incomingConfigJson;
+        }
+    }
+
     public string RedactTriggerConfig(TriggerType triggerType, string storedConfigJson)
     {
         return triggerType == TriggerType.Webhook
