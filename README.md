@@ -6,8 +6,8 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 
 ### Highlights
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
-- **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
-- **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
+- **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers with overlap protection) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with server-generated 256-bit secrets hashed with SHA-256).
+- **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, per-IP rate limiting on `/api/auth/*` and `/api/webhooks/*`, JWT Bearer authentication with BCrypt password hashing & refresh-token reuse revocation, and per-user ownership authorization (`User` vs `Admin`).
 - **Automated Verification & Packaging**: 98 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout rotation, legacy plaintext migration, and real HTTP execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI with a SQL Server 2022 service container.
 
 ---
@@ -158,16 +158,20 @@ sequenceDiagram
 
 ### 4. Automation (Hangfire Background Jobs, Webhooks & SMTP)
 - **Webhook Triggers (`POST /api/webhooks/{triggerId}`)**:
-  - Public endpoint authenticated via the `X-Webhook-Secret` header verified against the BCrypt-hashed `secretHash` stored in the trigger's `ConfigJson`.
+  - When creating or updating a Webhook trigger, the server generates a cryptographically random 32-byte URL-safe secret, returns it **once** in `webhookSecret`, and stores only its SHA-256 hash (`secretSha256`).
+  - Public endpoint authenticated via the `X-Webhook-Secret` header using `CryptographicOperations.FixedTimeEquals`. Returns the same `401 Unauthorized` response (`"Invalid webhook request."`) for missing secrets, nonexistent triggers, non-webhook triggers, and mismatched secrets to prevent trigger enumeration.
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
+- **Rate Limiting**:
+  - Per-IP fixed-window rate limiting (`AddRateLimiter`) protects `/api/auth/*` (`20 req/min` default, configurable via `RateLimiting:AuthPermitLimit`) and `/api/webhooks/*` (`60 req/min` default, configurable via `RateLimiting:WebhookPermitLimit`), returning RFC 9457 `429 Too Many Requests` with `Retry-After`.
 - **Real SMTP Delivery (`SendEmailActionHandler`)**:
   - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
   - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries explicit transient 4xx SMTP rejections and TCP connect failures (`SocketException`), while **not** auto-retrying uncertain timeouts or mid-stream I/O drops to prevent duplicate email delivery.
-- **Schedule Triggers (Cron)**:
+- **Schedule Triggers (Cron) & Overlap Guard**:
   - Backed by Hangfire with SQL Server storage (`DefaultConnection`) and Hangfire Dashboard at `/hangfire` (local requests only by default).
   - Recurring jobs (`schedule-trigger-{triggerId}`) are automatically registered, updated, or removed whenever a trigger or workflow is created, edited, activated/deactivated, or deleted, and reconciled on startup.
-- **Startup Recovery**:
-  - `AutomationStartupService` marks any stale `Running` executions and step logs as `Failed` on startup so records never remain stuck after a crash.
+  - Protected by `[DisableConcurrentExecution]` and a `HasRunningExecutionAsync` check so slow runs never overlap the next cron tick.
+- **Startup Recovery (Race-Free)**:
+  - `AutomationStartupService` is registered before `AddHangfireServer()` and only marks `Running` executions/step logs whose `StartedAt` precedes the current startup UTC timestamp as `Failed`, preventing newly started jobs from being terminated.
 
 ### 5. Authentication & Ownership Authorization (JWT + BCrypt)
 - **JWT Bearer Authentication**:
@@ -183,9 +187,10 @@ sequenceDiagram
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
 ### 6. Secret & Configuration Protection
-- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values, request bodies, and sensitive URL query parameters (`key`, `token`, `secret`, `password`, `auth`, `sig`) as `***` in responses.
-- **Hashed Webhook Secrets & Legacy Migration**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
-- **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. **Threat-model note**: because `DataProtectionKeys` is stored in the same SQL Server database as the encrypted `Step.ConfigJson` column, this encryption primarily mitigates accidental column/log/API exposure rather than full database compromise; production deployments should additionally protect keys with an X.509 certificate or external KMS (e.g., Azure Key Vault / AWS KMS). `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values, request bodies, and sensitive URL query parameters (`key`, `token`, `secret`, `password`, `auth`, `sig`) as `***` in responses.
+- **JWT Signing Key Guard & Refresh Token Reuse Detection**: The API refuses to start if `Jwt:Key` is shorter than 32 bytes or starts with the placeholder `ChangeMe`. Replaying a revoked refresh token immediately revokes all active refresh tokens for that user. Login always verifies a BCrypt hash (using a dummy hash for unknown emails) to reduce email-enumeration timing leaks.
+- **SHA-256 Webhook Secrets & Legacy Migration**: `TriggerService` generates 32-byte random Webhook secrets returned once and stores only their SHA-256 hash (`secretSha256`), redacting them as `{"secret":"***"}` in GET responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
+- **Secrets Management**: `Jwt:Key`, `DB_APP_PASSWORD`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control. In Docker Compose, SQL Server binds only to `127.0.0.1:1433` and the API connects using a dedicated least-privilege `flowforge_app` login scoped to `FlowForgeDb` (not `sa`).
 
 ---
 
