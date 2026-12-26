@@ -11,6 +11,8 @@ namespace FlowForge.Services.Automation;
 
 public class WebhookService : IWebhookService
 {
+    private const string InvalidWebhookMessage = "Invalid webhook request.";
+
     private readonly ITriggerRepository _triggerRepository;
     private readonly IBackgroundJobClient _backgroundJobClient;
     private readonly ILogger<WebhookService> _logger;
@@ -27,18 +29,29 @@ public class WebhookService : IWebhookService
 
     public async Task<WebhookTriggerResponseDto> TriggerAsync(int triggerId, string? providedSecret)
     {
-        var trigger = await _triggerRepository.GetTriggerWithWorkflowByIdAsync(triggerId)
-            ?? throw new NotFoundException($"Trigger {triggerId} not found.");
+        if (string.IsNullOrWhiteSpace(providedSecret))
+        {
+            _logger.LogWarning("Rejected webhook invocation for trigger {TriggerId}: missing secret.", triggerId);
+            throw new UnauthorizedException(InvalidWebhookMessage);
+        }
+
+        var trigger = await _triggerRepository.GetTriggerWithWorkflowByIdAsync(triggerId);
+        if (trigger is null)
+        {
+            _logger.LogWarning("Rejected webhook invocation for trigger {TriggerId}: trigger not found.", triggerId);
+            throw new UnauthorizedException(InvalidWebhookMessage);
+        }
 
         if (trigger.TriggerType != TriggerType.Webhook)
         {
-            throw new BadRequestException($"Trigger {triggerId} is not a Webhook trigger.");
+            _logger.LogWarning("Rejected webhook invocation for trigger {TriggerId}: trigger is not a Webhook.", triggerId);
+            throw new UnauthorizedException(InvalidWebhookMessage);
         }
 
-        if (string.IsNullOrEmpty(providedSecret) || !VerifySecret(trigger.ConfigJson, providedSecret))
+        if (!VerifySecret(trigger.ConfigJson, providedSecret))
         {
             _logger.LogWarning("Rejected webhook invocation for trigger {TriggerId}: invalid secret.", triggerId);
-            throw new UnauthorizedException("Invalid webhook secret.");
+            throw new UnauthorizedException(InvalidWebhookMessage);
         }
 
         if (trigger.Workflow.Status != WorkflowStatus.Active)
@@ -81,6 +94,33 @@ public class WebhookService : IWebhookService
                 return false;
             }
 
+            if (document.RootElement.TryGetProperty("secretSha256", out var sha256Property) &&
+                sha256Property.ValueKind == JsonValueKind.String)
+            {
+                var expectedHex = sha256Property.GetString();
+                if (string.IsNullOrEmpty(expectedHex))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    var expectedBytes = Convert.FromHexString(expectedHex);
+                    if (expectedBytes.Length != SHA256.HashSizeInBytes)
+                    {
+                        return false;
+                    }
+
+                    var providedBytes = SHA256.HashData(Encoding.UTF8.GetBytes(providedSecret));
+                    return CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+
+            // Backwards compatibility for pre-SHA256 BCrypt-hashed webhook triggers.
             if (document.RootElement.TryGetProperty("secretHash", out var hashProperty) &&
                 hashProperty.ValueKind == JsonValueKind.String)
             {
@@ -90,7 +130,7 @@ public class WebhookService : IWebhookService
                     BCrypt.Net.BCrypt.Verify(providedSecret, hash);
             }
 
-            // Backwards compatibility for pre-hashed webhook triggers already in DB.
+            // Backwards compatibility for legacy plaintext webhook triggers already in DB.
             if (document.RootElement.TryGetProperty("secret", out var secretProperty) &&
                 secretProperty.ValueKind == JsonValueKind.String)
             {

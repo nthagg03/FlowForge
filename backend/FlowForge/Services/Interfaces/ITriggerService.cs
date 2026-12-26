@@ -7,7 +7,7 @@ public interface ITriggerService
 {
     Task<List<Trigger>> GetTriggersByWorkflowIdAsync(int workflowId);
     Task<Trigger?> GetTriggerByIdAsync(int workflowId, int id);
-    Task<Trigger> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto);
-    Task<Trigger?> UpdateTriggerAsync(int workflowId, int id, UpdateTriggerDto triggerDto);
+    Task<(Trigger Trigger, string? WebhookSecret)> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto);
+    Task<(Trigger Trigger, string? WebhookSecret)?> UpdateTriggerAsync(int workflowId, int id, UpdateTriggerDto triggerDto);
     Task<bool> DeleteTriggerAsync(int workflowId, int id);
 }

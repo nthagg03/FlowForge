@@ -24,29 +24,29 @@ public class TriggersController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<TriggerResponseDto>> CreateTrigger(int workflowId, CreateTriggerDto triggerDto)
     {
-        var trigger = await _triggerService.CreateTriggerAsync(workflowId, triggerDto);
-        return CreatedAtAction(nameof(GetTriggerById), new { workflowId, id = trigger.Id }, ToResponseDto(trigger));
+        var (trigger, webhookSecret) = await _triggerService.CreateTriggerAsync(workflowId, triggerDto);
+        return CreatedAtAction(nameof(GetTriggerById), new { workflowId, id = trigger.Id }, ToResponseDto(trigger, webhookSecret));
     }
 
     [HttpGet]
     public async Task<ActionResult<IEnumerable<TriggerResponseDto>>> GetAllTriggers(int workflowId)
     {
         var triggers = await _triggerService.GetTriggersByWorkflowIdAsync(workflowId);
-        return Ok(triggers.Select(ToResponseDto));
+        return Ok(triggers.Select(t => ToResponseDto(t, webhookSecret: null)));
     }
 
     [HttpGet("{id:int}")]
     public async Task<ActionResult<TriggerResponseDto>> GetTriggerById(int workflowId, int id)
     {
         var trigger = await _triggerService.GetTriggerByIdAsync(workflowId, id);
-        return trigger is null ? NotFound() : Ok(ToResponseDto(trigger));
+        return trigger is null ? NotFound() : Ok(ToResponseDto(trigger, webhookSecret: null));
     }
 
     [HttpPut("{id:int}")]
     public async Task<ActionResult<TriggerResponseDto>> UpdateTrigger(int workflowId, int id, UpdateTriggerDto triggerDto)
     {
-        var trigger = await _triggerService.UpdateTriggerAsync(workflowId, id, triggerDto);
-        return trigger is null ? NotFound() : Ok(ToResponseDto(trigger));
+        var result = await _triggerService.UpdateTriggerAsync(workflowId, id, triggerDto);
+        return result is null ? NotFound() : Ok(ToResponseDto(result.Value.Trigger, result.Value.WebhookSecret));
     }
 
     [HttpDelete("{id:int}")]
@@ -55,14 +55,15 @@ public class TriggersController : ControllerBase
         return await _triggerService.DeleteTriggerAsync(workflowId, id) ? NoContent() : NotFound();
     }
 
-    private TriggerResponseDto ToResponseDto(Trigger trigger)
+    private TriggerResponseDto ToResponseDto(Trigger trigger, string? webhookSecret)
     {
         return new TriggerResponseDto
         {
             Id = trigger.Id,
             WorkflowId = trigger.WorkflowId,
             TriggerType = trigger.TriggerType,
-            ConfigJson = _configProtection.RedactTriggerConfig(trigger.TriggerType, trigger.ConfigJson)
+            ConfigJson = _configProtection.RedactTriggerConfig(trigger.TriggerType, trigger.ConfigJson),
+            WebhookSecret = webhookSecret
         };
     }
 }

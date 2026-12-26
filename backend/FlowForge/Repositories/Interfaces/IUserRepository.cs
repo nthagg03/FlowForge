@@ -10,5 +10,6 @@ public interface IUserRepository
     Task<User> CreateAsync(User user);
     Task AddRefreshTokenAsync(RefreshToken refreshToken);
     Task<RefreshToken?> GetRefreshTokenByHashAsync(string tokenHash);
+    Task RevokeAllActiveRefreshTokensForUserAsync(int userId, DateTime revokedAtUtc);
     Task SaveChangesAsync();
 }

@@ -68,8 +68,9 @@ public class SqlServerHangfireIntegrationTests
                 var trigger = (await (await client.PostAsJsonAsync($"/api/workflows/{workflowId}/triggers", new
                 {
                     triggerType = TriggerType.Webhook,
-                    configJson = "{\"secret\":\"real-hangfire-secret\"}"
+                    configJson = "{}"
                 })).Content.ReadFromJsonAsync<TriggerResponseDto>())!;
+                Assert.False(string.IsNullOrWhiteSpace(trigger.WebhookSecret));
                 triggerId = trigger.Id;
 
                 var activate = await client.PutAsJsonAsync($"/api/workflows/{workflowId}", new
@@ -82,7 +83,7 @@ public class SqlServerHangfireIntegrationTests
                 // Invoke public webhook without JWT -> real Hangfire background server picks up and runs it
                 using var anonClient = factory1.CreateClient();
                 using var whReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{triggerId}");
-                whReq.Headers.Add("X-Webhook-Secret", "real-hangfire-secret");
+                whReq.Headers.Add("X-Webhook-Secret", trigger.WebhookSecret);
                 var whResp = await anonClient.SendAsync(whReq);
                 Assert.Equal(HttpStatusCode.Accepted, whResp.StatusCode);
 

@@ -133,7 +133,9 @@ public static class ConfigurationJsonValidator
                 return true;
 
             case TriggerType.Webhook:
-                return RequireString(config, "secret", out errorMessage);
+                // Secrets are generated server-side (32 random bytes, returned once) so client input is not required.
+                errorMessage = string.Empty;
+                return true;
 
             case TriggerType.Manual:
                 errorMessage = string.Empty;

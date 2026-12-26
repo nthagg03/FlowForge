@@ -11,21 +11,27 @@ namespace FlowForge.Services.Auth;
 
 public class AuthService : IAuthService
 {
+    // Dummy hash keeps LoginAsync response time similar when the email does not exist.
+    private static readonly string DummyPasswordHash = BCrypt.Net.BCrypt.HashPassword("FlowForge.Dummy.Timing.Guard");
+
     private readonly IUserRepository _userRepository;
     private readonly IJwtTokenService _jwtTokenService;
     private readonly JwtOptions _jwtOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<AuthService> _logger;
 
     public AuthService(
         IUserRepository userRepository,
         IJwtTokenService jwtTokenService,
         IOptions<JwtOptions> jwtOptions,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        ILogger<AuthService> logger)
     {
         _userRepository = userRepository;
         _jwtTokenService = jwtTokenService;
         _jwtOptions = jwtOptions.Value;
         _timeProvider = timeProvider;
+        _logger = logger;
     }
 
     public async Task<AuthResponseDto> RegisterAsync(RegisterDto dto)
@@ -47,14 +53,14 @@ public class AuthService : IAuthService
         var normalizedEmail = NormalizeEmail(dto.Email);
         var user = await _userRepository.GetByEmailAsync(normalizedEmail);
 
-        if (user is null ||
-            !user.PasswordHash.StartsWith("$2", StringComparison.Ordinal) ||
-            !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
+        var hasValidHash = user is not null && user.PasswordHash.StartsWith("$2", StringComparison.Ordinal);
+        var passwordMatches = BCrypt.Net.BCrypt.Verify(dto.Password, hasValidHash ? user!.PasswordHash : DummyPasswordHash);
+        if (!hasValidHash || !passwordMatches)
         {
             throw new UnauthorizedException("Invalid email or password.");
         }
 
-        return await IssueAuthResponseAsync(user);
+        return await IssueAuthResponseAsync(user!);
     }
 
     public async Task<AuthResponseDto> RefreshAsync(RefreshTokenRequestDto dto)
@@ -63,7 +69,21 @@ public class AuthService : IAuthService
         var hash = HashToken(dto.RefreshToken);
         var stored = await _userRepository.GetRefreshTokenByHashAsync(hash);
 
-        if (stored is null || !stored.IsActive(now))
+        if (stored is null)
+        {
+            throw new UnauthorizedException("Refresh token is invalid or expired.");
+        }
+
+        if (stored.RevokedAtUtc is not null)
+        {
+            await _userRepository.RevokeAllActiveRefreshTokensForUserAsync(stored.UserId, now);
+            _logger.LogWarning(
+                "Detected refresh token reuse for user {UserId}; revoked all active refresh tokens.",
+                stored.UserId);
+            throw new UnauthorizedException("Refresh token is invalid or expired.");
+        }
+
+        if (stored.ExpiresAtUtc <= now)
         {
             throw new UnauthorizedException("Refresh token is invalid or expired.");
         }

@@ -44,23 +44,30 @@ public class TriggerService : ITriggerService
         return await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
     }
 
-    public async Task<Trigger> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto)
+    public async Task<(Trigger Trigger, string? WebhookSecret)> CreateTriggerAsync(int workflowId, CreateTriggerDto triggerDto)
     {
         ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
         var workflow = await GetAccessibleWorkflowOrThrowAsync(workflowId);
 
-        var storedConfig = triggerDto.TriggerType == TriggerType.Webhook
-            ? _configProtection.HashWebhookTriggerConfig(triggerDto.ConfigJson)
-            : triggerDto.ConfigJson;
+        string storedConfig;
+        string? webhookSecret = null;
+        if (triggerDto.TriggerType == TriggerType.Webhook)
+        {
+            (storedConfig, webhookSecret) = _configProtection.GenerateWebhookTriggerConfig();
+        }
+        else
+        {
+            storedConfig = triggerDto.ConfigJson;
+        }
 
         var trigger = new Trigger(workflowId, storedConfig, triggerDto.TriggerType);
         var created = await _triggerRepository.CreateTriggerAsync(trigger);
         _scheduleSyncService.SyncTrigger(created, workflow.Status);
 
-        return created;
+        return (created, webhookSecret);
     }
 
-    public async Task<Trigger?> UpdateTriggerAsync(int workflowId, int id, UpdateTriggerDto triggerDto)
+    public async Task<(Trigger Trigger, string? WebhookSecret)?> UpdateTriggerAsync(int workflowId, int id, UpdateTriggerDto triggerDto)
     {
         ValidateTrigger(triggerDto.TriggerType, triggerDto.ConfigJson);
         var workflow = await GetAccessibleWorkflowOrThrowAsync(workflowId);
@@ -71,15 +78,21 @@ public class TriggerService : ITriggerService
             return null;
         }
 
+        string? webhookSecret = null;
         trigger.TriggerType = triggerDto.TriggerType;
-        trigger.ConfigJson = triggerDto.TriggerType == TriggerType.Webhook
-            ? _configProtection.HashWebhookTriggerConfig(triggerDto.ConfigJson)
-            : triggerDto.ConfigJson;
+        if (triggerDto.TriggerType == TriggerType.Webhook)
+        {
+            (trigger.ConfigJson, webhookSecret) = _configProtection.GenerateWebhookTriggerConfig();
+        }
+        else
+        {
+            trigger.ConfigJson = triggerDto.ConfigJson;
+        }
 
         var updated = await _triggerRepository.UpdateTriggerAsync(trigger);
         _scheduleSyncService.SyncTrigger(updated, workflow.Status);
 
-        return updated;
+        return (updated, webhookSecret);
     }
 
     public async Task<bool> DeleteTriggerAsync(int workflowId, int id)

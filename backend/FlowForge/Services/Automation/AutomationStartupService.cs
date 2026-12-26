@@ -35,6 +35,7 @@ public class AutomationStartupService : IHostedService
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        var startupUtc = _timeProvider.GetUtcNow().UtcDateTime;
         using var scope = _scopeFactory.CreateScope();
 
         await SeedAdminIfConfiguredAsync(scope.ServiceProvider);
@@ -44,9 +45,10 @@ public class AutomationStartupService : IHostedService
         var triggerRepository = scope.ServiceProvider.GetRequiredService<ITriggerRepository>();
         var scheduleSyncService = scope.ServiceProvider.GetRequiredService<IScheduleSyncService>();
 
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var completedAt = _timeProvider.GetUtcNow().UtcDateTime;
         var recoveredCount = await executionRepository.MarkStaleRunningExecutionsAsFailedAsync(
-            now,
+            startupUtc,
+            completedAt,
             "Execution interrupted by server restart.");
 
         if (recoveredCount > 0)
@@ -120,7 +122,8 @@ public class AutomationStartupService : IHostedService
         var migratedTriggers = 0;
         foreach (var trigger in webhookTriggers)
         {
-            if (!trigger.ConfigJson.Contains("\"secretHash\"", StringComparison.OrdinalIgnoreCase) &&
+            if (!trigger.ConfigJson.Contains("\"secretSha256\"", StringComparison.OrdinalIgnoreCase) &&
+                !trigger.ConfigJson.Contains("\"secretHash\"", StringComparison.OrdinalIgnoreCase) &&
                 trigger.ConfigJson.Contains("\"secret\"", StringComparison.OrdinalIgnoreCase))
             {
                 try

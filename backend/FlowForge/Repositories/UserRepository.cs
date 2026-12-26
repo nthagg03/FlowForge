@@ -59,6 +59,13 @@ public class UserRepository : IUserRepository
             .SingleOrDefaultAsync(t => t.TokenHash == tokenHash);
     }
 
+    public Task RevokeAllActiveRefreshTokensForUserAsync(int userId, DateTime revokedAtUtc)
+    {
+        return _dbContext.RefreshTokens
+            .Where(t => t.UserId == userId && t.RevokedAtUtc == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.RevokedAtUtc, revokedAtUtc));
+    }
+
     public Task SaveChangesAsync()
     {
         return _dbContext.SaveChangesAsync();

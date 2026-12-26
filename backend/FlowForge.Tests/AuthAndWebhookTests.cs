@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
@@ -5,6 +7,7 @@ using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Auth;
 using FlowForge.Services.Automation;
+using FlowForge.Services.ExecutionEngine;
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
@@ -17,7 +20,24 @@ namespace FlowForge.Tests;
 public class AuthAndWebhookTests
 {
     private static AuthService CreateAuthService(IUserRepository userRepo, IJwtTokenService jwtService) =>
-        new(userRepo, jwtService, Options.Create(new JwtOptions()), TimeProvider.System);
+        new(userRepo, jwtService, Options.Create(new JwtOptions()), TimeProvider.System, NullLogger<AuthService>.Instance);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("too-short")]
+    [InlineData("ChangeMe-Replace-With-Strong-32-Plus-Char-Signing-Key!")]
+    [InlineData("changeme-lowercase-32-plus-char-signing-key-value")]
+    public void JwtOptions_ValidateKey_RejectsWeakOrPlaceholderKeys(string? key)
+    {
+        Assert.Throws<InvalidOperationException>(() => JwtOptions.ValidateKey(key));
+    }
+
+    [Fact]
+    public void JwtOptions_ValidateKey_AcceptsStrongKey()
+    {
+        JwtOptions.ValidateKey("a-strong-random-signing-key-with-at-least-32-bytes!");
+    }
 
     [Fact]
     public async Task AuthService_RegisterAsync_CreatesUserRoleWithNormalizedEmailAndBCryptHash()
@@ -71,6 +91,18 @@ public class AuthAndWebhookTests
     }
 
     [Fact]
+    public async Task AuthService_LoginAsync_NonExistentEmail_ThrowsUnauthorizedException()
+    {
+        var userRepo = new Mock<IUserRepository>();
+        userRepo.Setup(r => r.GetByEmailAsync("nobody@example.com")).ReturnsAsync((User?)null);
+
+        var sut = CreateAuthService(userRepo.Object, Mock.Of<IJwtTokenService>());
+
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            sut.LoginAsync(new LoginDto { Email = "nobody@example.com", Password = "WrongPassword" }));
+    }
+
+    [Fact]
     public async Task AuthService_LoginAsync_LockedMigratedAccount_ThrowsUnauthorizedException()
     {
         var userRepo = new Mock<IUserRepository>();
@@ -84,10 +116,10 @@ public class AuthAndWebhookTests
     }
 
     [Fact]
-    public async Task AuthService_RefreshAsync_RevokedToken_ThrowsUnauthorizedException()
+    public async Task AuthService_RefreshAsync_RevokedToken_RevokesAllUserTokensAndThrowsUnauthorized()
     {
         var userRepo = new Mock<IUserRepository>();
-        var revoked = new RefreshToken(1, "hash", DateTime.UtcNow.AddDays(1), DateTime.UtcNow)
+        var revoked = new RefreshToken(42, "hash", DateTime.UtcNow.AddDays(1), DateTime.UtcNow)
         {
             RevokedAtUtc = DateTime.UtcNow.AddMinutes(-1)
         };
@@ -97,11 +129,14 @@ public class AuthAndWebhookTests
 
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
             sut.RefreshAsync(new RefreshTokenRequestDto { RefreshToken = "12345678901234567890" }));
+
+        userRepo.Verify(r => r.RevokeAllActiveRefreshTokensForUserAsync(42, It.IsAny<DateTime>()), Times.Once);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
+    [InlineData("   ")]
     [InlineData("wrong-secret")]
     public async Task WebhookService_TriggerAsync_InvalidSecret_ThrowsUnauthorizedException(string? providedSecret)
     {
@@ -111,6 +146,35 @@ public class AuthAndWebhookTests
         var sut = new WebhookService(triggerRepo.Object, Mock.Of<IBackgroundJobClient>(), NullLogger<WebhookService>.Instance);
 
         await Assert.ThrowsAsync<UnauthorizedException>(() => sut.TriggerAsync(1, providedSecret));
+    }
+
+    [Fact]
+    public async Task WebhookService_TriggerAsync_MissingTrigger_ThrowsUnauthorizedException()
+    {
+        var triggerRepo = new Mock<ITriggerRepository>();
+        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(999)).ReturnsAsync((Trigger?)null);
+
+        var sut = new WebhookService(triggerRepo.Object, Mock.Of<IBackgroundJobClient>(), NullLogger<WebhookService>.Instance);
+
+        var ex = await Assert.ThrowsAsync<UnauthorizedException>(() => sut.TriggerAsync(999, "some-secret"));
+        Assert.Equal("Invalid webhook request.", ex.Message);
+    }
+
+    [Fact]
+    public async Task WebhookService_TriggerAsync_NonWebhookTrigger_ThrowsUnauthorizedException()
+    {
+        var trigger = new Trigger(1, "{\"cron\":\"*/1 * * * *\"}", TriggerType.Schedule)
+        {
+            Id = 1,
+            Workflow = new Workflow("Flow", 1) { Id = 1, Status = WorkflowStatus.Active }
+        };
+        var triggerRepo = new Mock<ITriggerRepository>();
+        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(1)).ReturnsAsync(trigger);
+
+        var sut = new WebhookService(triggerRepo.Object, Mock.Of<IBackgroundJobClient>(), NullLogger<WebhookService>.Instance);
+
+        var ex = await Assert.ThrowsAsync<UnauthorizedException>(() => sut.TriggerAsync(1, "valid-secret"));
+        Assert.Equal("Invalid webhook request.", ex.Message);
     }
 
     [Fact]
@@ -125,35 +189,31 @@ public class AuthAndWebhookTests
     }
 
     [Fact]
-    public async Task WebhookService_TriggerAsync_NonWebhookTrigger_ThrowsBadRequestException()
+    public async Task WebhookService_TriggerAsync_Sha256SecretAndActiveWorkflow_EnqueuesHangfireJob()
     {
-        var trigger = new Trigger(1, "{\"cron\":\"*/1 * * * *\"}", TriggerType.Schedule)
+        var rawSecret = "server-generated-32-byte-secret";
+        var sha256Hex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawSecret)));
+        var workflow = new Workflow("Webhook Flow", userId: 1)
         {
-            Id = 1,
-            Workflow = new Workflow("Flow", 1) { Id = 1, Status = WorkflowStatus.Active }
+            Id = 10,
+            Status = WorkflowStatus.Active,
+            Steps = [new Step(10, 0, "{\"message\":\"ok\"}", ActionType.WriteLog) { Id = 1 }]
         };
+        var trigger = new Trigger(10, $"{{\"secretSha256\":\"{sha256Hex}\"}}", TriggerType.Webhook)
+        {
+            Id = 2,
+            Workflow = workflow
+        };
+
         var triggerRepo = new Mock<ITriggerRepository>();
-        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(1)).ReturnsAsync(trigger);
-
-        var sut = new WebhookService(triggerRepo.Object, Mock.Of<IBackgroundJobClient>(), NullLogger<WebhookService>.Instance);
-
-        await Assert.ThrowsAsync<BadRequestException>(() => sut.TriggerAsync(1, "valid-secret"));
-    }
-
-    [Fact]
-    public async Task WebhookService_TriggerAsync_ValidSecretAndActiveWorkflow_EnqueuesHangfireJob()
-    {
-        var triggerRepo = new Mock<ITriggerRepository>();
-        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(1)).ReturnsAsync(CreateWebhookTrigger(WorkflowStatus.Active));
+        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(2)).ReturnsAsync(trigger);
 
         var jobClient = new Mock<IBackgroundJobClient>();
-        jobClient
-            .Setup(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>()))
-            .Returns("job-42");
+        jobClient.Setup(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-42");
 
         var sut = new WebhookService(triggerRepo.Object, jobClient.Object, NullLogger<WebhookService>.Instance);
 
-        var response = await sut.TriggerAsync(1, "valid-secret");
+        var response = await sut.TriggerAsync(2, rawSecret);
 
         Assert.Equal("job-42", response.JobId);
         Assert.Equal("Enqueued", response.Status);
@@ -163,7 +223,7 @@ public class AuthAndWebhookTests
     }
 
     [Fact]
-    public async Task WebhookService_TriggerAsync_HashedSecretAndActiveWorkflow_EnqueuesHangfireJob()
+    public async Task WebhookService_TriggerAsync_LegacyBCryptHash_StillAuthenticates()
     {
         var hashedConfig = $"{{\"secretHash\":\"{BCrypt.Net.BCrypt.HashPassword("hashed-secret")}\"}}";
         var workflow = new Workflow("Webhook Flow", userId: 1)
@@ -186,6 +246,42 @@ public class AuthAndWebhookTests
 
         Assert.Equal("job-99", response.JobId);
         Assert.Equal("Enqueued", response.Status);
+    }
+
+    [Fact]
+    public async Task WorkflowJobRunner_RunScheduledWorkflowAsync_SkipsWhenExecutionAlreadyRunning()
+    {
+        var workflow = new Workflow("Scheduled Flow", userId: 1)
+        {
+            Id = 5,
+            Status = WorkflowStatus.Active,
+            Steps = [new Step(5, 0, "{\"message\":\"tick\"}", ActionType.WriteLog) { Id = 1 }]
+        };
+        var trigger = new Trigger(5, "{\"cron\":\"*/1 * * * *\"}", TriggerType.Schedule)
+        {
+            Id = 7,
+            Workflow = workflow
+        };
+
+        var triggerRepo = new Mock<ITriggerRepository>();
+        triggerRepo.Setup(r => r.GetTriggerWithWorkflowByIdAsync(7)).ReturnsAsync(trigger);
+
+        var execRepo = new Mock<IExecutionRepository>();
+        execRepo.Setup(r => r.HasRunningExecutionAsync(5)).ReturnsAsync(true);
+
+        var executor = new Mock<IWorkflowExecutor>();
+
+        var sut = new WorkflowJobRunner(
+            triggerRepo.Object,
+            Mock.Of<IWorkflowRepository>(),
+            execRepo.Object,
+            executor.Object,
+            Mock.Of<IRecurringJobManager>(),
+            NullLogger<WorkflowJobRunner>.Instance);
+
+        await sut.RunScheduledWorkflowAsync(5, 7);
+
+        executor.Verify(e => e.ExecuteAsync(It.IsAny<int>(), It.IsAny<TriggerType>()), Times.Never);
     }
 
     private static Trigger CreateWebhookTrigger(WorkflowStatus status)

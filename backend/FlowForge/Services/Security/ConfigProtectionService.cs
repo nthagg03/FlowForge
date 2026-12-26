@@ -1,4 +1,6 @@
+using System.Buffers.Text;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FlowForge.Models.Enums;
@@ -38,6 +40,13 @@ public class ConfigProtectionService : IConfigProtectionService
         return _protector.Unprotect(storedValue[EncryptedPrefix.Length..]);
     }
 
+    public (string StoredConfigJson, string PlaintextSecret) GenerateWebhookTriggerConfig()
+    {
+        var plaintextSecret = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+        var sha256Hex = ComputeSha256Hex(plaintextSecret);
+        return ($"{{\"secretSha256\":\"{sha256Hex}\"}}", plaintextSecret);
+    }
+
     public string HashWebhookTriggerConfig(string configJson)
     {
         var node = JsonNode.Parse(configJson)?.AsObject()
@@ -52,9 +61,12 @@ public class ConfigProtectionService : IConfigProtectionService
             ?? throw new InvalidOperationException("Webhook ConfigJson must contain secret.");
 
         node.Remove(secretKey);
-        node["secretHash"] = BCrypt.Net.BCrypt.HashPassword(secret);
+        node["secretSha256"] = ComputeSha256Hex(secret);
         return node.ToJsonString();
     }
+
+    private static string ComputeSha256Hex(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     public string RedactStepConfig(ActionType actionType, string storedConfigJson)
     {

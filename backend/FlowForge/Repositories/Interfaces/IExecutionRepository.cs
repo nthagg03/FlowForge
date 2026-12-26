@@ -20,5 +20,6 @@ public interface IExecutionRepository
         int page,
         int pageSize);
     Task<DashboardSummaryDto> GetDashboardSummaryAsync(int? userId);
-    Task<int> MarkStaleRunningExecutionsAsFailedAsync(DateTime completedAt, string errorMessage);
+    Task<bool> HasRunningExecutionAsync(int workflowId);
+    Task<int> MarkStaleRunningExecutionsAsFailedAsync(DateTime startedBeforeUtc, DateTime completedAt, string errorMessage);
 }

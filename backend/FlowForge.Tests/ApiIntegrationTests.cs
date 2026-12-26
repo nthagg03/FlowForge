@@ -110,13 +110,20 @@ public class ApiIntegrationTests
         var triggerResp = await clientA.PostAsJsonAsync($"/api/workflows/{wf.Id}/triggers", new
         {
             triggerType = TriggerType.Webhook,
-            configJson = "{\"secret\":\"my-webhook-secret-999\"}"
+            configJson = "{}"
         });
         Assert.Equal(HttpStatusCode.Created, triggerResp.StatusCode);
         var trigger = (await triggerResp.Content.ReadFromJsonAsync<TriggerResponseDto>())!;
-        Assert.DoesNotContain("my-webhook-secret-999", trigger.ConfigJson);
+        Assert.False(string.IsNullOrWhiteSpace(trigger.WebhookSecret));
+        var webhookSecret = trigger.WebhookSecret!;
+        Assert.DoesNotContain(webhookSecret, trigger.ConfigJson);
 
-        // 3. Verify database stores encrypted Step.ConfigJson and BCrypt-hashed Webhook secret (zero plaintext!)
+        // GET never returns webhookSecret
+        var getTrigger = (await clientA.GetFromJsonAsync<TriggerResponseDto>($"/api/workflows/{wf.Id}/triggers/{trigger.Id}"))!;
+        Assert.Null(getTrigger.WebhookSecret);
+        Assert.Equal("{\"secret\":\"***\"}", getTrigger.ConfigJson);
+
+        // 3. Verify database stores encrypted Step.ConfigJson and SHA-256-hashed Webhook secret (zero plaintext!)
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -125,8 +132,8 @@ public class ApiIntegrationTests
             Assert.DoesNotContain("top-secret-key", dbStep.ConfigJson);
 
             var dbTrigger = await db.Triggers.SingleAsync(t => t.Id == trigger.Id);
-            Assert.DoesNotContain("my-webhook-secret-999", dbTrigger.ConfigJson);
-            Assert.Contains("\"secretHash\":\"$2", dbTrigger.ConfigJson);
+            Assert.DoesNotContain(webhookSecret, dbTrigger.ConfigJson);
+            Assert.Contains("\"secretSha256\":\"", dbTrigger.ConfigJson);
         }
 
         // Remove CallApi step before running so we run WriteLog + real SMTP SendEmail cleanly offline
@@ -155,47 +162,59 @@ public class ApiIntegrationTests
         clientAdmin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authAdmin.AccessToken);
         Assert.Equal(HttpStatusCode.OK, (await clientAdmin.GetAsync($"/api/workflows/{wf.Id}")).StatusCode);
 
-        // 6. Public Webhook (no JWT): wrong secret -> 401, valid secret -> 202 Accepted
+        // 6. Public Webhook (no JWT): wrong secret / missing trigger -> uniform 401; valid secret -> 202 Accepted
         using var badWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
         badWhReq.Headers.Add("X-Webhook-Secret", "wrong-secret");
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(badWhReq)).StatusCode);
 
+        using var missingWhReq = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/999999");
+        missingWhReq.Headers.Add("X-Webhook-Secret", "wrong-secret");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(missingWhReq)).StatusCode);
+
         using var okWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
-        okWhReq.Headers.Add("X-Webhook-Secret", "my-webhook-secret-999");
+        okWhReq.Headers.Add("X-Webhook-Secret", webhookSecret);
         var okWhResp = await client.SendAsync(okWhReq);
         Assert.Equal(HttpStatusCode.Accepted, okWhResp.StatusCode);
 
-        // 6b. Update Webhook trigger secret -> old secret fails (401), new secret succeeds (202)
+        // 6b. Rotate Webhook trigger secret -> old secret fails (401), new server-generated secret succeeds (202)
         var updateTrResp = await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/triggers/{trigger.Id}", new
         {
             triggerType = TriggerType.Webhook,
-            configJson = "{\"secret\":\"rotated-webhook-secret\"}"
+            configJson = "{}"
         });
         Assert.Equal(HttpStatusCode.OK, updateTrResp.StatusCode);
+        var rotatedTrigger = (await updateTrResp.Content.ReadFromJsonAsync<TriggerResponseDto>())!;
+        Assert.False(string.IsNullOrWhiteSpace(rotatedTrigger.WebhookSecret));
+        Assert.NotEqual(webhookSecret, rotatedTrigger.WebhookSecret);
 
         using var oldWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
-        oldWhReq.Headers.Add("X-Webhook-Secret", "my-webhook-secret-999");
+        oldWhReq.Headers.Add("X-Webhook-Secret", webhookSecret);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(oldWhReq)).StatusCode);
 
         using var newWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
-        newWhReq.Headers.Add("X-Webhook-Secret", "rotated-webhook-secret");
+        newWhReq.Headers.Add("X-Webhook-Secret", rotatedTrigger.WebhookSecret);
         Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(newWhReq)).StatusCode);
 
-        // 6c. Refresh token rotation & logout revocation
+        // 6c. Refresh token rotation & reuse detection (replaying revoked token invalidates active session token)
         Assert.False(string.IsNullOrWhiteSpace(authA.RefreshToken));
         var refreshResp = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = authA.RefreshToken });
         Assert.Equal(HttpStatusCode.OK, refreshResp.StatusCode);
         var refreshedA = (await refreshResp.Content.ReadFromJsonAsync<AuthResponseDto>())!;
         Assert.NotEqual(authA.RefreshToken, refreshedA.RefreshToken);
 
-        // Reusing rotated refresh token -> 401
+        // Reusing rotated refresh token -> 401 AND revokes all active refresh tokens for user A
         var reuseResp = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = authA.RefreshToken });
         Assert.Equal(HttpStatusCode.Unauthorized, reuseResp.StatusCode);
 
-        // Logout revokes new refresh token -> 204, then refresh -> 401
-        var logoutResp = await clientA.PostAsJsonAsync("/api/auth/logout", new { refreshToken = refreshedA.RefreshToken });
+        var compromisedRefresh = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = refreshedA.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, compromisedRefresh.StatusCode);
+
+        // Re-login to verify logout revocation
+        var reloginA = (await (await client.PostAsJsonAsync("/api/auth/login", new { email = "alice@example.com", password = "Password@123" }))
+            .Content.ReadFromJsonAsync<AuthResponseDto>())!;
+        var logoutResp = await clientA.PostAsJsonAsync("/api/auth/logout", new { refreshToken = reloginA.RefreshToken });
         Assert.Equal(HttpStatusCode.NoContent, logoutResp.StatusCode);
-        var afterLogoutRefresh = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = refreshedA.RefreshToken });
+        var afterLogoutRefresh = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = reloginA.RefreshToken });
         Assert.Equal(HttpStatusCode.Unauthorized, afterLogoutRefresh.StatusCode);
 
         // 6d. Cancel completed execution -> 409 Conflict; User B cancel -> 403 Forbidden
@@ -259,7 +278,7 @@ public class ApiIntegrationTests
 
             var migratedTrigger = await db.Triggers.AsNoTracking().SingleAsync(t => t.Id == legacyTriggerId);
             Assert.DoesNotContain("legacy-plain-secret", migratedTrigger.ConfigJson);
-            Assert.Contains("\"secretHash\":\"$2", migratedTrigger.ConfigJson);
+            Assert.Contains("\"secretSha256\":\"", migratedTrigger.ConfigJson);
         }
 
         // Legacy webhook secret still authenticates after being hashed!
@@ -437,6 +456,81 @@ public class ApiIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/executions?workflowId={wf.Id}")).StatusCode);
     }
 
+    [Fact]
+    public async Task RateLimiting_PerIp_RejectsExcessAuthAndWebhookRequestsWith429()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory(
+            "Production",
+            smtp.Port,
+            extraSettings: new Dictionary<string, string>
+            {
+                ["RateLimiting:AuthPermitLimit"] = "2",
+                ["RateLimiting:WebhookPermitLimit"] = "2"
+            });
+        using var client = factory.CreateClient();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/auth/login", new { email = "a@b.com", password = "bad" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/auth/login", new { email = "a@b.com", password = "bad" })).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.PostAsJsonAsync("/api/auth/login", new { email = "a@b.com", password = "bad" })).StatusCode);
+
+        using var wh1 = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/1");
+        wh1.Headers.Add("X-Webhook-Secret", "wrong");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(wh1)).StatusCode);
+
+        using var wh2 = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/1");
+        wh2.Headers.Add("X-Webhook-Secret", "wrong");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(wh2)).StatusCode);
+
+        using var wh3 = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/1");
+        wh3.Headers.Add("X-Webhook-Secret", "wrong");
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.SendAsync(wh3)).StatusCode);
+    }
+
+    [Fact]
+    public async Task StartupRecovery_MarksOnlyExecutionsStartedBeforeCutoffAsFailed()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port);
+
+        int oldExecId;
+        int freshExecId;
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var admin = await db.Users.SingleAsync(u => u.Email == "admin@test.local");
+            var wf = new FlowForge.Models.Entities.Workflow("Recovery Test", admin.Id) { Status = WorkflowStatus.Active };
+            db.Workflows.Add(wf);
+            await db.SaveChangesAsync();
+
+            var oldExec = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            {
+                StartedAt = DateTime.UtcNow.AddMinutes(-5)
+            };
+            var freshExec = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            {
+                StartedAt = DateTime.UtcNow.AddMinutes(5)
+            };
+            db.WorkflowExecutions.AddRange(oldExec, freshExec);
+            await db.SaveChangesAsync();
+            oldExecId = oldExec.Id;
+            freshExecId = freshExec.Id;
+
+            var repo = scope.ServiceProvider.GetRequiredService<FlowForge.Repositories.Interfaces.IExecutionRepository>();
+            await repo.MarkStaleRunningExecutionsAsFailedAsync(DateTime.UtcNow, DateTime.UtcNow, "Interrupted");
+        }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var oldAfter = await db.WorkflowExecutions.AsNoTracking().SingleAsync(e => e.Id == oldExecId);
+            var freshAfter = await db.WorkflowExecutions.AsNoTracking().SingleAsync(e => e.Id == freshExecId);
+            Assert.Equal(ExecutionStatus.Failed, oldAfter.Status);
+            Assert.Equal(ExecutionStatus.Running, freshAfter.Status);
+        }
+    }
+
     private sealed class BlockingTestActionHandler(TaskCompletionSource started) : FlowForge.Services.ExecutionEngine.IActionHandler
     {
         public ActionType ActionType => ActionType.WriteLog;
@@ -456,13 +550,19 @@ public class ApiIntegrationTests
         private readonly string _environment;
         private readonly int _smtpPort;
         private readonly Action<IServiceCollection>? _extraServices;
+        private readonly Dictionary<string, string>? _extraSettings;
         private readonly SqliteConnection _connection;
 
-        public FlowForgeWebApplicationFactory(string environment, int smtpPort, Action<IServiceCollection>? extraServices = null)
+        public FlowForgeWebApplicationFactory(
+            string environment,
+            int smtpPort,
+            Action<IServiceCollection>? extraServices = null,
+            Dictionary<string, string>? extraSettings = null)
         {
             _environment = environment;
             _smtpPort = smtpPort;
             _extraServices = extraServices;
+            _extraSettings = extraSettings;
             _connection = new SqliteConnection("DataSource=:memory:");
             _connection.Open();
         }
@@ -482,6 +582,13 @@ public class ApiIntegrationTests
             builder.UseSetting("Smtp:UseSsl", "false");
             builder.UseSetting("Smtp:From", "noreply@flowforge.local");
             builder.UseSetting("Cors:AllowedOrigins:0", "http://localhost:5173");
+            if (_extraSettings is not null)
+            {
+                foreach (var (key, value) in _extraSettings)
+                {
+                    builder.UseSetting(key, value);
+                }
+            }
 
             builder.ConfigureTestServices(services =>
             {

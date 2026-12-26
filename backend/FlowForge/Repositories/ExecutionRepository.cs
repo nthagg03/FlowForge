@@ -166,21 +166,30 @@ public class ExecutionRepository : IExecutionRepository
         };
     }
 
+    public Task<bool> HasRunningExecutionAsync(int workflowId)
+    {
+        return _dbContext.WorkflowExecutions
+            .AnyAsync(e => e.WorkflowId == workflowId && e.Status == ExecutionStatus.Running);
+    }
+
     /// <summary>
-    /// Marks any executions and step logs still in Running state (e.g., after an unexpected
-    /// process crash or database outage) as Failed on startup.
+    /// Marks any executions and step logs still in Running state from before the given startup
+    /// cutoff (e.g., after an unexpected process crash or database outage) as Failed.
     /// </summary>
-    public async Task<int> MarkStaleRunningExecutionsAsFailedAsync(DateTime completedAt, string errorMessage)
+    public async Task<int> MarkStaleRunningExecutionsAsFailedAsync(
+        DateTime startedBeforeUtc,
+        DateTime completedAt,
+        string errorMessage)
     {
         await _dbContext.StepExecutionLogs
-            .Where(l => l.Status == ExecutionStatus.Running)
+            .Where(l => l.Status == ExecutionStatus.Running && l.StartedAt < startedBeforeUtc)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(l => l.Status, ExecutionStatus.Failed)
                 .SetProperty(l => l.CompletedAt, completedAt)
                 .SetProperty(l => l.ErrorMessage, errorMessage));
 
         return await _dbContext.WorkflowExecutions
-            .Where(e => e.Status == ExecutionStatus.Running)
+            .Where(e => e.Status == ExecutionStatus.Running && e.StartedAt < startedBeforeUtc)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(e => e.Status, ExecutionStatus.Failed)
                 .SetProperty(e => e.CompletedAt, completedAt));

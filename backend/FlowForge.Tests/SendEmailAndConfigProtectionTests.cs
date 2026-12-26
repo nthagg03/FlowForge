@@ -168,9 +168,16 @@ public class SendEmailAndConfigProtectionTests
         Assert.DoesNotContain("secret-token", redacted);
         Assert.Contains("\"Authorization\":\"***\"", redacted);
 
+        var (generatedConfig, generatedSecret) = sut.GenerateWebhookTriggerConfig();
+        Assert.False(string.IsNullOrWhiteSpace(generatedSecret));
+        Assert.True(generatedSecret.Length >= 40);
+        Assert.DoesNotContain(generatedSecret, generatedConfig);
+        Assert.Contains("\"secretSha256\":\"", generatedConfig);
+        Assert.Equal("{\"secret\":\"***\"}", sut.RedactTriggerConfig(TriggerType.Webhook, generatedConfig));
+
         var hashedWebhook = sut.HashWebhookTriggerConfig("{\"secret\":\"my-hook-secret\"}");
         Assert.DoesNotContain("my-hook-secret", hashedWebhook);
-        Assert.Contains("\"secretHash\":\"$2", hashedWebhook);
+        Assert.Contains("\"secretSha256\":\"", hashedWebhook);
         Assert.Equal("{\"secret\":\"***\"}", sut.RedactTriggerConfig(TriggerType.Webhook, hashedWebhook));
     }
 

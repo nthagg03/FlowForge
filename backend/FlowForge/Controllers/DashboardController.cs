@@ -1,6 +1,5 @@
 using FlowForge.Models.DTOs;
-using FlowForge.Repositories.Interfaces;
-using FlowForge.Services.Auth;
+using FlowForge.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,22 +10,16 @@ namespace FlowForge.Controllers;
 [Route("api/dashboard")]
 public class DashboardController : ControllerBase
 {
-    private readonly IExecutionRepository _executionRepository;
-    private readonly ICurrentUserService _currentUserService;
+    private readonly IExecutionService _executionService;
 
-    public DashboardController(
-        IExecutionRepository executionRepository,
-        ICurrentUserService currentUserService)
+    public DashboardController(IExecutionService executionService)
     {
-        _executionRepository = executionRepository;
-        _currentUserService = currentUserService;
+        _executionService = executionService;
     }
 
     [HttpGet("summary")]
     public async Task<ActionResult<DashboardSummaryDto>> GetSummary()
     {
-        var userId = _currentUserService.IsAdmin ? (int?)null : _currentUserService.UserId;
-        var summary = await _executionRepository.GetDashboardSummaryAsync(userId);
-        return Ok(summary);
+        return Ok(await _executionService.GetDashboardSummaryAsync());
     }
 }

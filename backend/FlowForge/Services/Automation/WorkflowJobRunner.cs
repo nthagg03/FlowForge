@@ -9,6 +9,7 @@ public class WorkflowJobRunner : IWorkflowJobRunner
 {
     private readonly ITriggerRepository _triggerRepository;
     private readonly IWorkflowRepository _workflowRepository;
+    private readonly IExecutionRepository _executionRepository;
     private readonly IWorkflowExecutor _workflowExecutor;
     private readonly IRecurringJobManager _recurringJobManager;
     private readonly ILogger<WorkflowJobRunner> _logger;
@@ -16,18 +17,21 @@ public class WorkflowJobRunner : IWorkflowJobRunner
     public WorkflowJobRunner(
         ITriggerRepository triggerRepository,
         IWorkflowRepository workflowRepository,
+        IExecutionRepository executionRepository,
         IWorkflowExecutor workflowExecutor,
         IRecurringJobManager recurringJobManager,
         ILogger<WorkflowJobRunner> logger)
     {
         _triggerRepository = triggerRepository;
         _workflowRepository = workflowRepository;
+        _executionRepository = executionRepository;
         _workflowExecutor = workflowExecutor;
         _recurringJobManager = recurringJobManager;
         _logger = logger;
     }
 
     [AutomaticRetry(Attempts = 0)]
+    [DisableConcurrentExecution(timeoutInSeconds: 5)]
     public async Task RunScheduledWorkflowAsync(int workflowId, int triggerId)
     {
         var trigger = await _triggerRepository.GetTriggerWithWorkflowByIdAsync(triggerId);
@@ -48,6 +52,15 @@ public class WorkflowJobRunner : IWorkflowJobRunner
         {
             _logger.LogWarning(
                 "Skipping scheduled run for workflow {WorkflowId} trigger {TriggerId}: workflow has no steps.",
+                workflowId,
+                triggerId);
+            return;
+        }
+
+        if (await _executionRepository.HasRunningExecutionAsync(workflowId))
+        {
+            _logger.LogWarning(
+                "Skipping scheduled run for workflow {WorkflowId} trigger {TriggerId}: an execution is already Running.",
                 workflowId,
                 triggerId);
             return;

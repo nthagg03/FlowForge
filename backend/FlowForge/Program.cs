@@ -1,10 +1,7 @@
 using System.Text;
+using System.Threading.RateLimiting;
 using FlowForge.Data;
 using FlowForge.Infrastructure;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Tokens;
 using FlowForge.Repositories;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services;
@@ -14,6 +11,11 @@ using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Interfaces;
 using FlowForge.Services.Security;
 using Hangfire;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -25,7 +27,7 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
 
-// Hangfire background job processing backed by SQL Server
+// Hangfire storage registration (server starts AFTER AutomationStartupService below to avoid startup race).
 var hangfireEnabled = builder.Configuration.GetValue("Hangfire:Enabled", true);
 if (hangfireEnabled)
 {
@@ -34,7 +36,6 @@ if (hangfireEnabled)
         .UseSimpleAssemblyNameTypeSerializer()
         .UseRecommendedSerializerSettings()
         .UseSqlServerStorage(connectionString));
-    builder.Services.AddHangfireServer();
 }
 
 // Data Protection for encrypting Step ConfigJson at rest — keys persisted durably in SQL Server
@@ -53,11 +54,7 @@ builder.Services.AddScoped<IExecutionRepository, ExecutionRepository>();
 // Authentication & Authorization (JWT Bearer)
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
-if (string.IsNullOrWhiteSpace(jwtOptions.Key) || Encoding.UTF8.GetByteCount(jwtOptions.Key) < 32)
-{
-    throw new InvalidOperationException(
-        "Jwt:Key must be configured (via user-secrets or environment variables) and be at least 32 bytes.");
-}
+JwtOptions.ValidateKey(jwtOptions.Key);
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -81,17 +78,69 @@ builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
+// Per-IP rate limiting for anonymous auth and webhook endpoints
+var authPermitLimit = builder.Configuration.GetValue("RateLimiting:AuthPermitLimit", 20);
+var webhookPermitLimit = builder.Configuration.GetValue("RateLimiting:WebhookPermitLimit", 60);
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            context.HttpContext.Response.Headers.RetryAfter =
+                Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
+        }
+
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(new ProblemDetails
+        {
+            Status = StatusCodes.Status429TooManyRequests,
+            Title = "Too Many Requests",
+            Detail = "Too many requests. Please try again later.",
+            Instance = context.HttpContext.Request.Path
+        }, cancellationToken);
+    };
+
+    options.AddPolicy("AuthPolicy", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = authPermitLimit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("WebhookPolicy", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = webhookPermitLimit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
+
 // Services
 builder.Services.AddScoped<IWorkflowService, WorkflowService>();
 builder.Services.AddScoped<IStepService, StepService>();
 builder.Services.AddScoped<ITriggerService, TriggerService>();
+builder.Services.AddScoped<IExecutionService, ExecutionService>();
 builder.Services.AddScoped<IWorkflowExecutor, WorkflowExecutor>();
 
-// Automation (Hangfire job runner, schedule sync, webhook, startup recovery)
+// Automation (startup recovery MUST run before Hangfire server begins picking up jobs)
 builder.Services.AddScoped<IWorkflowJobRunner, WorkflowJobRunner>();
 builder.Services.AddScoped<IWebhookService, WebhookService>();
 builder.Services.AddSingleton<IScheduleSyncService, HangfireScheduleSyncService>();
 builder.Services.AddHostedService<AutomationStartupService>();
+if (hangfireEnabled)
+{
+    builder.Services.AddHangfireServer();
+}
 
 // Outbound HTTP client for CallApi action (SSRF-hardened, redirects disabled)
 builder.Services.AddHttpClient(CallApiActionHandler.HttpClientName, client =>
@@ -166,6 +215,7 @@ if (app.Environment.IsDevelopment())
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapHealthChecks("/health");

@@ -2,12 +2,14 @@ using FlowForge.Models.DTOs;
 using FlowForge.Services.Automation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace FlowForge.Controllers;
 
 [AllowAnonymous]
 [ApiController]
 [Route("api/webhooks")]
+[EnableRateLimiting("WebhookPolicy")]
 public class WebhooksController : ControllerBase
 {
     private readonly IWebhookService _webhookService;
