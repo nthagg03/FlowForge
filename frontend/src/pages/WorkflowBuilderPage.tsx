@@ -113,6 +113,7 @@ export function WorkflowBuilderPage() {
 
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
   const [inspectorError, setInspectorError] = useState<string | null>(null);
+  const [revealedWebhookSecret, setRevealedWebhookSecret] = useState<{ triggerId: number; secret: string } | null>(null);
 
   const [deleteStepTarget, setDeleteStepTarget] = useState<StepResponseDto | null>(null);
   const [deleteTriggerTarget, setDeleteTriggerTarget] = useState<TriggerResponseDto | null>(null);
@@ -273,12 +274,18 @@ export function WorkflowBuilderPage() {
       if (editingTrigger) {
         const updated = await workflowApi.updateTrigger(workflowId, editingTrigger.id, payload);
         setTriggers((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        notify('Trigger updated.');
+        setRevealedWebhookSecret(
+          updated.webhookSecret ? { triggerId: updated.id, secret: updated.webhookSecret } : null,
+        );
+        notify(updated.webhookSecret ? 'Webhook secret rotated. Copy it now.' : 'Trigger updated.');
       } else {
         const created = await workflowApi.createTrigger(workflowId, payload);
         setTriggers((prev) => [...prev, created]);
+        setRevealedWebhookSecret(
+          created.webhookSecret ? { triggerId: created.id, secret: created.webhookSecret } : null,
+        );
         setSelection({ kind: 'edit-trigger', triggerId: created.id });
-        notify('Trigger added.');
+        notify(created.webhookSecret ? 'Webhook created. Copy the secret now.' : 'Trigger added.');
       }
     } catch (err) {
       setInspectorError(err instanceof ApiError ? err.message : 'Failed to save trigger.');
@@ -293,6 +300,9 @@ export function WorkflowBuilderPage() {
     try {
       await workflowApi.deleteTrigger(workflowId, deleteTriggerTarget.id);
       setTriggers((prev) => prev.filter((t) => t.id !== deleteTriggerTarget.id));
+      if (revealedWebhookSecret?.triggerId === deleteTriggerTarget.id) {
+        setRevealedWebhookSecret(null);
+      }
       if (selection.kind === 'edit-trigger' && selection.triggerId === deleteTriggerTarget.id) {
         setSelection({ kind: 'none' });
       }
@@ -341,6 +351,15 @@ export function WorkflowBuilderPage() {
       notify('Webhook URL copied to clipboard.');
     } catch {
       notify('Unable to copy automatically. Please copy the URL manually.', 'info');
+    }
+  };
+
+  const copyWebhookSecret = async (secret: string) => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      notify('Webhook secret copied to clipboard.');
+    } catch {
+      notify('Unable to copy automatically. Please copy the secret manually.', 'info');
     }
   };
 
@@ -723,13 +742,18 @@ export function WorkflowBuilderPage() {
               key={`edit-trigger-${editingTrigger.id}`}
               editingTrigger={editingTrigger}
               webhookBaseUrl={webhookBaseUrl}
+              revealedSecret={
+                revealedWebhookSecret?.triggerId === editingTrigger.id ? revealedWebhookSecret.secret : null
+              }
               onCopyWebhookUrl={(tid) => void copyWebhookUrl(tid)}
+              onCopySecret={(secret) => void copyWebhookSecret(secret)}
               busy={busy}
               serverError={inspectorError}
               onSave={(payload) => void handleSaveTrigger(payload)}
               onCancel={() => {
                 setSelection({ kind: 'none' });
                 setInspectorError(null);
+                setRevealedWebhookSecret(null);
               }}
               onDelete={() => setDeleteTriggerTarget(editingTrigger)}
             />

@@ -95,6 +95,7 @@ export interface TriggerResponseDto {
   workflowId: number;
   triggerType: TriggerType;
   configJson: string;
+  webhookSecret?: string | null;
 }
 
 export interface ExecutionResponseDto {

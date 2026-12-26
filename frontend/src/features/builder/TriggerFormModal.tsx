@@ -1,4 +1,4 @@
-import { Copy, Trash2, X } from 'lucide-react';
+import { Copy, KeyRound, Trash2, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { TriggerType, type TriggerResponseDto } from '../../types/api';
 
@@ -60,7 +60,9 @@ export function TriggerInspectorForm({
   editingTrigger,
   initialTriggerType = TriggerType.Schedule,
   webhookBaseUrl,
+  revealedSecret,
   onCopyWebhookUrl,
+  onCopySecret,
   busy,
   serverError,
   onSave,
@@ -70,7 +72,9 @@ export function TriggerInspectorForm({
   editingTrigger: TriggerResponseDto | null;
   initialTriggerType?: TriggerType;
   webhookBaseUrl: string;
+  revealedSecret?: string | null;
   onCopyWebhookUrl: (triggerId: number) => void;
+  onCopySecret?: (secret: string) => void;
   busy: boolean;
   serverError: string | null;
   onSave: (payload: { triggerType: TriggerType; configJson: string }) => void;
@@ -83,7 +87,6 @@ export function TriggerInspectorForm({
   const [cron, setCron] = useState(
     editingTrigger?.triggerType === TriggerType.Schedule ? readCron(editingTrigger.configJson) : '*/5 * * * *',
   );
-  const [secret, setSecret] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const handleSubmit = (event: FormEvent) => {
@@ -101,12 +104,8 @@ export function TriggerInspectorForm({
     }
 
     if (triggerType === TriggerType.Webhook) {
-      const trimmed = secret.trim();
-      if (!trimmed) {
-        setValidationError('A non-empty webhook secret is required.');
-        return;
-      }
-      onSave({ triggerType, configJson: JSON.stringify({ secret: trimmed }) });
+      // Server generates a 32-byte cryptographically random secret and returns it once.
+      onSave({ triggerType, configJson: '{}' });
     }
   };
 
@@ -200,24 +199,39 @@ export function TriggerInspectorForm({
               </div>
             )}
 
-            <div className="form-field">
-              <label htmlFor="trigger-secret">
-                {editingTrigger?.triggerType === TriggerType.Webhook ? 'New Webhook Secret' : 'Webhook Secret'}
-                <span className="required-star">*</span>
-              </label>
-              <input
-                id="trigger-secret"
-                type="password"
-                className="input"
-                autoComplete="new-password"
-                placeholder="Enter a strong secret"
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-                disabled={busy}
-              />
-              <span className="field-hint">
-                Stored securely as a BCrypt hash and never displayed again. Pass it in the{' '}
-                <code>X-Webhook-Secret</code> header.
+            {revealedSecret && (
+              <div className="alert alert-warning" role="status" style={{ flexDirection: 'column', gap: 8 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                  <KeyRound size={15} />
+                  Copy this secret now — it cannot be viewed again.
+                </span>
+                <div className="canvas-webhook-copy" style={{ marginTop: 0, width: '100%' }}>
+                  <input
+                    className="input"
+                    readOnly
+                    value={revealedSecret}
+                    aria-label="Generated webhook secret"
+                  />
+                  {onCopySecret && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-icon btn-sm"
+                      onClick={() => onCopySecret(revealedSecret)}
+                      title="Copy webhook secret"
+                      aria-label="Copy webhook secret"
+                    >
+                      <Copy size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="alert alert-info" style={{ fontSize: 12.5 }}>
+              <span>
+                {editingTrigger?.triggerType === TriggerType.Webhook
+                  ? 'Clicking Rotate Secret generates a new 256-bit secret on the server and immediately invalidates the old one. Only its SHA-256 hash is stored.'
+                  : 'FlowForge automatically generates a 256-bit secret on the server and shows it once after saving. Pass it via the X-Webhook-Secret header.'}
               </span>
             </div>
           </>
@@ -235,7 +249,15 @@ export function TriggerInspectorForm({
             </button>
           )}
           <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
-            {busy ? 'Saving...' : editingTrigger ? 'Save Trigger' : 'Add Trigger'}
+            {busy
+              ? 'Saving...'
+              : triggerType === TriggerType.Webhook
+                ? editingTrigger?.triggerType === TriggerType.Webhook
+                  ? 'Rotate Secret'
+                  : 'Create Webhook'
+                : editingTrigger
+                  ? 'Save Trigger'
+                  : 'Add Trigger'}
           </button>
         </div>
       </form>
