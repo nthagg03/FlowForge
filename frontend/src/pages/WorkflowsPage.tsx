@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Clock,
   GitBranch,
   Pencil,
   Play,
@@ -42,6 +43,7 @@ export function WorkflowsPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | WorkflowStatus>('all');
+  const [ownerScope, setOwnerScope] = useState<'all' | 'mine'>('all');
   const [page, setPage] = useState(1);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -72,11 +74,12 @@ export function WorkflowsPage() {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return workflows.filter((wf) => {
+      if (user?.isAdmin && ownerScope === 'mine' && wf.userId !== user.userId) return false;
       if (statusFilter !== 'all' && wf.status !== statusFilter) return false;
       if (query && !wf.name.toLowerCase().includes(query)) return false;
       return true;
     });
-  }, [workflows, search, statusFilter]);
+  }, [workflows, search, statusFilter, ownerScope, user]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -220,6 +223,21 @@ export function WorkflowsPage() {
             <option value={WorkflowStatus.Draft}>Draft</option>
             <option value={WorkflowStatus.Inactive}>Inactive</option>
           </select>
+          {user?.isAdmin && (
+            <select
+              id="wf-scope"
+              className="select"
+              aria-label="Filter by owner"
+              value={ownerScope}
+              onChange={(e) => {
+                setOwnerScope(e.target.value as 'all' | 'mine');
+                setPage(1);
+              }}
+            >
+              <option value="all">All Users</option>
+              <option value="mine">My Workflows</option>
+            </select>
+          )}
         </div>
 
         {pageItems.length === 0 ? (
@@ -294,6 +312,14 @@ export function WorkflowsPage() {
                             aria-label="Open in Builder"
                           >
                             <Pencil size={15} />
+                          </Link>
+                          <Link
+                            to={`/workflows/${wf.id}/executions`}
+                            className="btn btn-ghost btn-icon btn-sm"
+                            title="View executions"
+                            aria-label="View workflow executions"
+                          >
+                            <Clock size={15} />
                           </Link>
                           <button
                             type="button"

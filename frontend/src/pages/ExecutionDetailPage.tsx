@@ -18,6 +18,7 @@ import {
   EmptyState,
   ErrorAlert,
   ExecutionStatusBadge,
+  ForbiddenState,
   LoadingState,
   useToast,
 } from '../components/UiStates';
@@ -75,6 +76,7 @@ export function ExecutionDetailPage() {
   const [tab, setTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [rerunOpen, setRerunOpen] = useState(false);
 
@@ -86,6 +88,7 @@ export function ExecutionDetailPage() {
     }
 
     setError(null);
+    setErrorStatus(null);
     try {
       const data = await executionApi.get(executionId);
       setExecution(data);
@@ -94,7 +97,12 @@ export function ExecutionDetailPage() {
         .then((wf) => setWorkflowName(wf.name))
         .catch(() => setWorkflowName(`Workflow #${data.workflowId}`));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load execution detail.');
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setError(err.message);
+      } else {
+        setError('Failed to load execution detail.');
+      }
     } finally {
       setLoading(false);
     }
@@ -168,6 +176,9 @@ export function ExecutionDetailPage() {
   };
 
   if (loading) return <LoadingState message="Loading execution details..." />;
+  if (errorStatus === 403) {
+    return <ForbiddenState message={error ?? undefined} backTo="/executions" backLabel="Back to Executions" />;
+  }
   if (error || !execution) {
     return (
       <div className="form-stack">

@@ -1,6 +1,6 @@
-import { Activity, GitBranch, LayoutDashboard, LogOut, Menu, Moon, Sun, X, Zap } from 'lucide-react';
+import { Activity, GitBranch, LayoutDashboard, LogOut, Menu, Moon, Sun, User, X, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { Link, NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../features/auth/AuthContext';
 
 type ThemeMode = 'light' | 'dark';
@@ -79,22 +79,33 @@ export function Layout() {
             <Activity size={17} />
             <span>Executions</span>
           </NavLink>
+          <NavLink to="/account" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} onClick={closeSidebar}>
+            <User size={17} />
+            <span>Account</span>
+          </NavLink>
         </nav>
 
         {user && (
           <div className="sidebar-user-card">
-            <span className="avatar-circle" aria-hidden="true">
-              {initial}
-            </span>
-            <div className="sidebar-user-meta">
-              <div className="sidebar-user-name">
-                <span>{displayName}</span>
-                {user.isAdmin && <span className="badge badge-primary" style={{ padding: '1px 6px', fontSize: 10 }}>Admin</span>}
+            <Link
+              to="/account"
+              onClick={closeSidebar}
+              style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, textDecoration: 'none' }}
+              title="Account settings"
+            >
+              <span className="avatar-circle" aria-hidden="true">
+                {initial}
+              </span>
+              <div className="sidebar-user-meta">
+                <div className="sidebar-user-name">
+                  <span>{displayName}</span>
+                  {user.isAdmin && <span className="badge badge-primary" style={{ padding: '1px 6px', fontSize: 10 }}>Admin</span>}
+                </div>
+                <div className="sidebar-user-email" title={user.email}>
+                  {user.email}
+                </div>
               </div>
-              <div className="sidebar-user-email" title={user.email}>
-                {user.email}
-              </div>
-            </div>
+            </Link>
             <button
               type="button"
               className="btn btn-ghost btn-icon"
@@ -138,13 +149,15 @@ export function Layout() {
               {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
             </button>
             {user && (
-              <span
+              <Link
+                to="/account"
                 className="avatar-circle avatar-circle-sm"
                 title={`${user.email}${user.isAdmin ? ' (Admin)' : ''}`}
-                aria-label={user.email}
+                aria-label="Open account page"
+                style={{ textDecoration: 'none' }}
               >
                 {initial}
-              </span>
+              </Link>
             )}
           </div>
         </header>

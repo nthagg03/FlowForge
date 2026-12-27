@@ -1,5 +1,6 @@
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import {
   EXECUTION_STATUS_LABELS,
   ExecutionStatus,
@@ -46,6 +47,45 @@ export function ErrorAlert({ message, onRetry }: { message: string; onRetry?: ()
           Retry
         </button>
       )}
+    </div>
+  );
+}
+
+export function ForbiddenState({
+  message = 'You do not have permission to view this resource.',
+  backTo = '/workflows',
+  backLabel = 'Back to Workflows',
+}: {
+  message?: string;
+  backTo?: string;
+  backLabel?: string;
+}) {
+  return (
+    <div className="center-state card" style={{ maxWidth: 520, margin: '40px auto' }}>
+      <span
+        style={{
+          width: 48,
+          height: 48,
+          borderRadius: 999,
+          display: 'grid',
+          placeItems: 'center',
+          background: 'var(--danger-bg)',
+          color: 'var(--danger-text)',
+        }}
+        aria-hidden="true"
+      >
+        <ShieldAlert size={24} />
+      </span>
+      <h2 style={{ margin: '4px 0 0', fontSize: 18, color: 'var(--text)' }}>403 — Access Denied</h2>
+      <span>{message}</span>
+      <div className="actions-row" style={{ marginTop: 10 }}>
+        <Link to={backTo} className="btn btn-primary btn-sm">
+          {backLabel}
+        </Link>
+        <Link to="/" className="btn btn-secondary btn-sm">
+          Dashboard
+        </Link>
+      </div>
     </div>
   );
 }

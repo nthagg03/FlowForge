@@ -1,10 +1,11 @@
-import { ChevronLeft, ChevronRight, RefreshCw, StopCircle } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCw, StopCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import {
   EmptyState,
   ErrorAlert,
   ExecutionStatusBadge,
+  ForbiddenState,
   LoadingState,
   useToast,
 } from '../components/UiStates';
@@ -24,12 +25,19 @@ import {
 const PAGE_SIZE = 12;
 
 export function ExecutionsPage() {
+  const { id: routeWorkflowId } = useParams();
+  const isScoped = routeWorkflowId !== undefined;
+  const scopedWorkflowId = isScoped ? Number(routeWorkflowId) : undefined;
+  const hasInvalidRouteId = isScoped && (!Number.isFinite(scopedWorkflowId) || (scopedWorkflowId ?? 0) <= 0);
+
   const { notify } = useToast();
 
   const [workflows, setWorkflows] = useState<WorkflowResponseDto[]>([]);
+  const [scopedWorkflowName, setScopedWorkflowName] = useState<string | null>(null);
   const [result, setResult] = useState<PagedResultDto<ExecutionListItemDto> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   const [workflowFilter, setWorkflowFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -38,11 +46,55 @@ export function ExecutionsPage() {
   const [page, setPage] = useState(1);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
 
-  const loadExecutions = useCallback(async () => {
+  useEffect(() => {
+    setPage(1);
+    setScopedWorkflowName(null);
     setError(null);
+    setErrorStatus(null);
+  }, [scopedWorkflowId]);
+
+  useEffect(() => {
+    if (isScoped) return;
+    void workflowApi.list().then(setWorkflows).catch(() => {});
+  }, [isScoped]);
+
+  useEffect(() => {
+    if (!isScoped || hasInvalidRouteId || scopedWorkflowId === undefined) return;
+    let active = true;
+    workflowApi
+      .get(scopedWorkflowId)
+      .then((wf) => {
+        if (active) setScopedWorkflowName(wf.name);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 403) {
+          setErrorStatus(403);
+          setError(err.message);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isScoped, hasInvalidRouteId, scopedWorkflowId]);
+
+  const loadExecutions = useCallback(async () => {
+    if (hasInvalidRouteId) {
+      setError('Invalid workflow ID.');
+      setErrorStatus(400);
+      setLoading(false);
+      return;
+    }
+
+    setError(null);
+    setErrorStatus(null);
     try {
       const data = await executionApi.list({
-        workflowId: workflowFilter === 'all' ? undefined : Number(workflowFilter),
+        workflowId: isScoped
+          ? scopedWorkflowId
+          : workflowFilter === 'all'
+            ? undefined
+            : Number(workflowFilter),
         status: statusFilter === 'all' ? undefined : (Number(statusFilter) as ExecutionStatus),
         from: fromDate ? new Date(fromDate).toISOString() : undefined,
         to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
@@ -51,15 +103,16 @@ export function ExecutionsPage() {
       });
       setResult(data);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load executions.');
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setError(err.message);
+      } else {
+        setError('Failed to load executions.');
+      }
     } finally {
       setLoading(false);
     }
-  }, [workflowFilter, statusFilter, fromDate, toDate, page]);
-
-  useEffect(() => {
-    void workflowApi.list().then(setWorkflows).catch(() => {});
-  }, []);
+  }, [hasInvalidRouteId, isScoped, scopedWorkflowId, workflowFilter, statusFilter, fromDate, toDate, page]);
 
   useEffect(() => {
     void loadExecutions();
@@ -90,37 +143,67 @@ export function ExecutionsPage() {
     }
   };
 
+  if (errorStatus === 403) {
+    return <ForbiddenState message={error ?? undefined} backTo="/workflows" backLabel="Back to Workflows" />;
+  }
+
   const totalPages = Math.max(1, Math.ceil((result?.totalCount ?? 0) / PAGE_SIZE));
   const pageNumbers = Array.from({ length: Math.min(totalPages, 7) }, (_, idx) => idx + 1);
+  const displayWorkflowTitle = scopedWorkflowName ?? (scopedWorkflowId ? `Workflow #${scopedWorkflowId}` : '');
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1>Executions</h1>
-          <p className="page-subtitle">Track the status of your workflow executions</p>
+          {isScoped && scopedWorkflowId ? (
+            <>
+              <nav className="breadcrumb" aria-label="Breadcrumb">
+                <Link to="/workflows">Workflows</Link>
+                <ChevronRight size={13} />
+                <Link to={`/workflows/${scopedWorkflowId}/builder`}>{displayWorkflowTitle}</Link>
+                <ChevronRight size={13} />
+                <span>Executions</span>
+              </nav>
+              <h1>{displayWorkflowTitle} — Executions</h1>
+              <p className="page-subtitle">Paginated execution history for this workflow</p>
+            </>
+          ) : (
+            <>
+              <h1>Executions</h1>
+              <p className="page-subtitle">Track the status of your workflow executions</p>
+            </>
+          )}
         </div>
+
+        {isScoped && scopedWorkflowId && (
+          <Link to={`/workflows/${scopedWorkflowId}/builder`} className="btn btn-secondary btn-sm">
+            <ArrowLeft size={14} />
+            <span>Back to Builder</span>
+          </Link>
+        )}
       </div>
 
       <div className="card card-flush">
         <div className="table-toolbar">
-          <select
-            id="exec-workflow"
-            className="select"
-            aria-label="Filter by workflow"
-            value={workflowFilter}
-            onChange={(e) => {
-              setWorkflowFilter(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="all">All Workflows</option>
-            {workflows.map((wf) => (
-              <option key={wf.id} value={wf.id}>
-                {wf.name}
-              </option>
-            ))}
-          </select>
+          {!isScoped && (
+            <select
+              id="exec-workflow"
+              className="select"
+              aria-label="Filter by workflow"
+              value={workflowFilter}
+              onChange={(e) => {
+                setWorkflowFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="all">All Workflows</option>
+              {workflows.map((wf) => (
+                <option key={wf.id} value={wf.id}>
+                  {wf.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             id="exec-status"

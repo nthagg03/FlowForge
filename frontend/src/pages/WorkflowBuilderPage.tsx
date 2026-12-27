@@ -21,6 +21,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ConfirmModal,
   ErrorAlert,
+  ForbiddenState,
   LoadingState,
   WorkflowStatusBadge,
   useToast,
@@ -110,6 +111,7 @@ export function WorkflowBuilderPage() {
   const [triggers, setTriggers] = useState<TriggerResponseDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
   const [inspectorError, setInspectorError] = useState<string | null>(null);
@@ -132,6 +134,7 @@ export function WorkflowBuilderPage() {
 
     setLoading(true);
     setError(null);
+    setErrorStatus(null);
     try {
       const [wf, wfSteps, wfTriggers] = await Promise.all([
         workflowApi.get(workflowId),
@@ -142,7 +145,12 @@ export function WorkflowBuilderPage() {
       setSteps([...wfSteps].sort((a, b) => a.order - b.order));
       setTriggers(wfTriggers);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load workflow.');
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setError(err.message);
+      } else {
+        setError('Failed to load workflow.');
+      }
     } finally {
       setLoading(false);
     }
@@ -364,6 +372,9 @@ export function WorkflowBuilderPage() {
   };
 
   if (loading) return <LoadingState message="Loading workflow studio..." />;
+  if (errorStatus === 403) {
+    return <ForbiddenState message={error ?? undefined} backTo="/workflows" backLabel="Back to Workflows" />;
+  }
   if (error || !workflow) {
     return (
       <div className="form-stack">
@@ -392,6 +403,10 @@ export function WorkflowBuilderPage() {
         </div>
 
         <div className="actions-row">
+          <Link to={`/workflows/${workflow.id}/executions`} className="btn btn-secondary btn-sm">
+            <Clock size={14} />
+            <span>Executions</span>
+          </Link>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
