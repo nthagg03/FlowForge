@@ -108,13 +108,23 @@ namespace FlowForge.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
 
+                    b.Property<string>("OutputJson")
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
                     b.Property<DateTime>("StartedAt")
                         .HasColumnType("datetime2");
 
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
+                    b.Property<int>("StepActionType")
+                        .HasColumnType("int");
+
                     b.Property<int>("StepId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("StepOrder")
                         .HasColumnType("int");
 
                     b.Property<int>("WorkflowExecutionId")
@@ -227,11 +237,18 @@ namespace FlowForge.Migrations
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
                     b.Property<DateTime>("StartedAt")
                         .HasColumnType("datetime2");
 
                     b.Property<int>("Status")
                         .HasColumnType("int");
+
+                    b.Property<string>("StepsSnapshotJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("TriggerType")
                         .HasColumnType("int");
@@ -239,7 +256,16 @@ namespace FlowForge.Migrations
                     b.Property<int>("WorkflowId")
                         .HasColumnType("int");
 
+                    b.Property<string>("WorkflowNameSnapshot")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("WorkflowId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_WorkflowExecutions_WorkflowId_ActiveRunning")
+                        .HasFilter("[Status] = 0");
 
                     b.HasIndex("WorkflowId", "StartedAt");
 

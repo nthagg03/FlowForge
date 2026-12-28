@@ -65,6 +65,14 @@ public class SqlServerHangfireIntegrationTests
                 });
                 Assert.Equal(HttpStatusCode.Created, stepResp.StatusCode);
 
+                var step2Resp = await client.PostAsJsonAsync($"/api/workflows/{workflowId}/steps", new
+                {
+                    order = 1,
+                    actionType = ActionType.WriteLog,
+                    configJson = "{\"message\":\"Chained: {{steps.1.output.message}}\"}"
+                });
+                Assert.Equal(HttpStatusCode.Created, step2Resp.StatusCode);
+
                 var trigger = (await (await client.PostAsJsonAsync($"/api/workflows/{workflowId}/triggers", new
                 {
                     triggerType = TriggerType.Webhook,

@@ -5,6 +5,7 @@ using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Security;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -17,12 +18,22 @@ public class WorkflowExecutorTests
     private readonly Mock<IActionHandlerResolver> _handlerResolver = new();
     private readonly Mock<IConfigProtectionService> _configProtection = new();
     private readonly ExecutionCancellationRegistry _cancellationRegistry = new();
+    private readonly Mock<IHostApplicationLifetime> _hostLifetime = new();
+    private readonly CancellationTokenSource _appStoppingCts = new();
     private readonly List<StepExecutionLog> _createdLogs = [];
 
     private WorkflowExecutor CreateSut()
     {
+        _hostLifetime
+            .Setup(l => l.ApplicationStopping)
+            .Returns(_appStoppingCts.Token);
+
         _configProtection
             .Setup(p => p.Unprotect(It.IsAny<string>()))
+            .Returns((string s) => s);
+
+        _configProtection
+            .Setup(p => p.Protect(It.IsAny<string>()))
             .Returns((string s) => s);
 
         _executionRepo
@@ -48,6 +59,7 @@ public class WorkflowExecutorTests
             _handlerResolver.Object,
             _configProtection.Object,
             _cancellationRegistry,
+            _hostLifetime.Object,
             NullLogger<WorkflowExecutor>.Instance,
             TimeProvider.System);
     }

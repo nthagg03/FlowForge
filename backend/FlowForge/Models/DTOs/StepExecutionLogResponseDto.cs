@@ -10,6 +10,7 @@ public class StepExecutionLogResponseDto
     public ActionType ActionType { get; set; }
     public ExecutionStatus Status { get; set; }
     public string? Output { get; set; }
+    public string? OutputJson { get; set; }
     public string? ErrorMessage { get; set; }
     public int AttemptCount { get; set; }
     public DateTime StartedAt { get; set; }

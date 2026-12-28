@@ -1,9 +1,11 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using FlowForge.Exceptions;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Security;
+using Microsoft.EntityFrameworkCore;
 
 namespace FlowForge.Services.ExecutionEngine;
 
@@ -14,6 +16,7 @@ public class WorkflowExecutor : IWorkflowExecutor
 
     // Maximum length of step output stored to the database (matches DB column constraint).
     private const int MaxOutputLength = 2000;
+    private const int MaxOutputJsonLength = 4000;
     private const int MaxErrorMessageLength = 4000;
 
     // Delay between retry attempts in milliseconds.
@@ -24,6 +27,7 @@ public class WorkflowExecutor : IWorkflowExecutor
     private readonly IActionHandlerResolver _handlerResolver;
     private readonly IConfigProtectionService _configProtection;
     private readonly IExecutionCancellationRegistry _cancellationRegistry;
+    private readonly IHostApplicationLifetime _hostApplicationLifetime;
     private readonly ILogger<WorkflowExecutor> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -33,6 +37,7 @@ public class WorkflowExecutor : IWorkflowExecutor
         IActionHandlerResolver handlerResolver,
         IConfigProtectionService configProtection,
         IExecutionCancellationRegistry cancellationRegistry,
+        IHostApplicationLifetime hostApplicationLifetime,
         ILogger<WorkflowExecutor> logger,
         TimeProvider timeProvider)
     {
@@ -41,6 +46,7 @@ public class WorkflowExecutor : IWorkflowExecutor
         _handlerResolver = handlerResolver;
         _configProtection = configProtection;
         _cancellationRegistry = cancellationRegistry;
+        _hostApplicationLifetime = hostApplicationLifetime;
         _logger = logger;
         _timeProvider = timeProvider;
     }
@@ -57,61 +63,127 @@ public class WorkflowExecutor : IWorkflowExecutor
                 $"Workflow '{workflow.Name}' is not Active (current status: {workflow.Status}).");
         }
 
-        var steps = workflow.Steps.OrderBy(s => s.Order).ToList();
-        if (steps.Count == 0)
+        var snapshotSteps = workflow.Steps
+            .OrderBy(s => s.Order)
+            .Select(s => new ExecutionStepSnapshot(s.Id, s.Order, s.ActionType, s.ConfigJson))
+            .ToList();
+
+        if (snapshotSteps.Count == 0)
         {
             throw new BadRequestException(
                 $"Workflow '{workflow.Name}' has no steps to execute.");
         }
 
-        // --- Create execution record --------------------------------------------
-        var execution = await _executionRepository.CreateExecutionAsync(
-            new WorkflowExecution(workflowId, triggerType));
+        // Encrypt the serialized snapshot so no plaintext step secrets ever sit in WorkflowExecutions.
+        var encryptedSnapshot = _configProtection.Protect(JsonSerializer.Serialize(snapshotSteps));
 
-        // Use dedicated timeout + user-cancellation tokens — never pass HttpContext.RequestAborted.
+        // --- Create execution record (guarded by filtered unique index for Active Running) ---
+        var execution = new WorkflowExecution(workflowId, triggerType)
+        {
+            WorkflowNameSnapshot = workflow.Name,
+            StepsSnapshotJson = encryptedSnapshot
+        };
+        execution = await _executionRepository.CreateExecutionAsync(execution);
+
+        var appStoppingToken = _hostApplicationLifetime.ApplicationStopping;
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(ExecutionTimeoutSeconds));
         using var userCancelCts = new CancellationTokenSource();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, userCancelCts.Token);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            timeoutCts.Token,
+            userCancelCts.Token,
+            appStoppingToken);
         var ct = linkedCts.Token;
 
         _cancellationRegistry.Register(execution.Id, userCancelCts);
 
+        var context = new WorkflowExecutionContext();
         var overallSuccess = false;
         var stoppedEarly = false;
+        string? failureReason = null;
 
         try
         {
-            foreach (var step in steps)
+            for (var index = 0; index < snapshotSteps.Count; index++)
             {
-                if (userCancelCts.IsCancellationRequested)
+                var step = snapshotSteps[index];
+                var stepNumber = index + 1;
+
+                if (userCancelCts.IsCancellationRequested || appStoppingToken.IsCancellationRequested || timeoutCts.IsCancellationRequested)
                 {
                     stoppedEarly = true;
                     break;
                 }
 
-                var stepLog = await _executionRepository.CreateStepLogAsync(
-                    new StepExecutionLog(execution.Id, step.Id));
+                StepExecutionLog stepLog;
+                try
+                {
+                    stepLog = await _executionRepository.CreateStepLogAsync(
+                        new StepExecutionLog(execution.Id, step.StepId, step.Order, step.ActionType));
+                }
+                catch (DbUpdateException ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Stopped execution {ExecutionId}: workflow or step {StepId} was modified/deleted mid-run.",
+                        execution.Id,
+                        step.StepId);
+                    stoppedEarly = true;
+                    failureReason = "Workflow or step was deleted during execution.";
+                    break;
+                }
 
-                var stepSuccess = await ExecuteStepAsync(step, stepLog, ct, userCancelCts.Token);
+                var stepSuccess = await ExecuteStepAsync(
+                    step,
+                    stepNumber,
+                    stepLog,
+                    context,
+                    ct,
+                    userCancelCts.Token,
+                    appStoppingToken);
 
                 if (!stepSuccess)
                 {
                     stoppedEarly = true;
+                    failureReason = "Step execution failed.";
                     break; // stop; remaining steps are not run and have no log
                 }
             }
 
-            overallSuccess = !stoppedEarly && !userCancelCts.IsCancellationRequested;
+            overallSuccess = !stoppedEarly &&
+                !userCancelCts.IsCancellationRequested &&
+                !appStoppingToken.IsCancellationRequested &&
+                !timeoutCts.IsCancellationRequested;
         }
         finally
         {
             _cancellationRegistry.Unregister(execution.Id);
-            // Always finalise the execution — no execution is left in Running state.
-            execution.Status = userCancelCts.IsCancellationRequested
-                ? ExecutionStatus.Cancelled
-                : overallSuccess
-                    ? ExecutionStatus.Success
-                    : ExecutionStatus.Failed;
+
+            if (userCancelCts.IsCancellationRequested)
+            {
+                execution.Status = ExecutionStatus.Cancelled;
+                execution.FailureReason = "Cancelled by user.";
+            }
+            else if (appStoppingToken.IsCancellationRequested)
+            {
+                execution.Status = ExecutionStatus.Failed;
+                execution.FailureReason = "Execution interrupted by application shutdown.";
+            }
+            else if (timeoutCts.IsCancellationRequested && !overallSuccess)
+            {
+                execution.Status = ExecutionStatus.Failed;
+                execution.FailureReason = "Execution timed out.";
+            }
+            else if (overallSuccess)
+            {
+                execution.Status = ExecutionStatus.Success;
+                execution.FailureReason = null;
+            }
+            else
+            {
+                execution.Status = ExecutionStatus.Failed;
+                execution.FailureReason = failureReason ?? "Step execution failed.";
+            }
+
             execution.CompletedAt = _timeProvider.GetUtcNow().UtcDateTime;
             await SafeSaveAsync(execution);
         }
@@ -123,10 +195,13 @@ public class WorkflowExecutor : IWorkflowExecutor
 
     /// <summary>Returns true if the step succeeded; false if it failed or was cancelled.</summary>
     private async Task<bool> ExecuteStepAsync(
-        Step step,
+        ExecutionStepSnapshot step,
+        int stepNumber,
         StepExecutionLog log,
+        WorkflowExecutionContext context,
         CancellationToken ct,
-        CancellationToken userCancelToken)
+        CancellationToken userCancelToken,
+        CancellationToken appStoppingToken)
     {
         const int maxAttempts = 3;
         ActionExecutionResult? lastResult = null;
@@ -145,7 +220,6 @@ public class WorkflowExecutor : IWorkflowExecutor
                 }
                 catch (NotSupportedException ex)
                 {
-                    // No handler registered — treat as non-retryable failure.
                     lastResult = ActionExecutionResult.Failed(ex.Message, isRetryable: false);
                     break;
                 }
@@ -161,37 +235,45 @@ public class WorkflowExecutor : IWorkflowExecutor
                     break;
                 }
 
-                lastResult = await handler.ExecuteAsync(decryptedConfig, ct);
+                if (!ExecutionExpressionResolver.TryResolveStepConfig(
+                    step.ActionType,
+                    decryptedConfig,
+                    stepNumber,
+                    context,
+                    out var resolvedConfig,
+                    out var expressionError))
+                {
+                    lastResult = ActionExecutionResult.Failed(expressionError, isRetryable: false);
+                    break;
+                }
+
+                lastResult = await handler.ExecuteAsync(resolvedConfig, ct);
             }
             catch (OperationCanceledException)
             {
                 cancelledByUser = userCancelToken.IsCancellationRequested;
-                lastResult = ActionExecutionResult.Failed(
-                    cancelledByUser ? "Step execution was cancelled." : "Step execution timed out.",
-                    isRetryable: false);
+                var message = cancelledByUser
+                    ? "Step execution was cancelled."
+                    : appStoppingToken.IsCancellationRequested
+                        ? "Step execution interrupted by application shutdown."
+                        : "Step execution timed out.";
+                lastResult = ActionExecutionResult.Failed(message, isRetryable: false);
                 break;
             }
             catch (Exception ex)
             {
-                // Unexpected exception from handler — non-retryable, do not propagate.
                 lastResult = ActionExecutionResult.Failed(
                     $"Unhandled exception in handler: {ex.GetType().Name}: {ex.Message}",
                     isRetryable: false);
                 break;
             }
 
-            if (lastResult.Success)
+            if (lastResult.Success || !lastResult.IsRetryable || attempt == maxAttempts)
             {
                 break;
             }
 
-            if (!lastResult.IsRetryable || attempt == maxAttempts)
-            {
-                break;
-            }
-
-            // Wait before next retry; respect cancellation.
-            var delayIndex = attempt - 1; // attempt 1 → delay[0], attempt 2 → delay[1]
+            var delayIndex = attempt - 1;
             if (delayIndex < RetryDelaysMs.Length)
             {
                 try
@@ -201,19 +283,23 @@ public class WorkflowExecutor : IWorkflowExecutor
                 catch (OperationCanceledException)
                 {
                     cancelledByUser = userCancelToken.IsCancellationRequested;
-                    lastResult = ActionExecutionResult.Failed(
-                        cancelledByUser ? "Step execution was cancelled." : "Step execution timed out.",
-                        isRetryable: false);
+                    var message = cancelledByUser
+                        ? "Step execution was cancelled."
+                        : appStoppingToken.IsCancellationRequested
+                            ? "Step execution interrupted by application shutdown."
+                            : "Step execution timed out.";
+                    lastResult = ActionExecutionResult.Failed(message, isRetryable: false);
                     break;
                 }
             }
         }
 
-        // Commit final state of the log immediately.
         if (lastResult is { Success: true })
         {
             log.Status = ExecutionStatus.Success;
             log.Output = Truncate(lastResult.Output, MaxOutputLength);
+            log.OutputJson = BoundOutputJson(lastResult.OutputJson);
+            context.RecordStepOutput(stepNumber, log.OutputJson);
         }
         else if (cancelledByUser || userCancelToken.IsCancellationRequested)
         {
@@ -223,6 +309,8 @@ public class WorkflowExecutor : IWorkflowExecutor
         else
         {
             log.Status = ExecutionStatus.Failed;
+            log.Output = Truncate(lastResult?.Output, MaxOutputLength);
+            log.OutputJson = BoundOutputJson(lastResult?.OutputJson);
             log.ErrorMessage = Truncate(lastResult?.ErrorMessage, MaxErrorMessageLength);
         }
 
@@ -239,10 +327,21 @@ public class WorkflowExecutor : IWorkflowExecutor
             ? value
             : value[..maxLength];
 
-    /// <summary>
-    /// Best-effort save that logs but does not rethrow, so the finally block in
-    /// ExecuteAsync always completes even when a DB error occurs mid-execution.
-    /// </summary>
+    private static string? BoundOutputJson(string? outputJson)
+    {
+        if (string.IsNullOrWhiteSpace(outputJson))
+        {
+            return null;
+        }
+
+        if (outputJson.Length <= MaxOutputJsonLength)
+        {
+            return outputJson;
+        }
+
+        return JsonSerializer.Serialize(new { truncated = true });
+    }
+
     private async Task SafeSaveAsync(object context)
     {
         try

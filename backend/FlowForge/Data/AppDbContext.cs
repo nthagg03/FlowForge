@@ -103,8 +103,26 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
         modelBuilder.Entity<WorkflowExecution>()
             .HasIndex(execution => new { execution.WorkflowId, execution.StartedAt });
 
+        modelBuilder.Entity<WorkflowExecution>()
+            .HasIndex(execution => execution.WorkflowId)
+            .HasDatabaseName("IX_WorkflowExecutions_WorkflowId_ActiveRunning")
+            .IsUnique()
+            .HasFilter("[Status] = 0");
+
+        modelBuilder.Entity<WorkflowExecution>()
+            .Property(execution => execution.WorkflowNameSnapshot)
+            .HasMaxLength(200);
+
+        modelBuilder.Entity<WorkflowExecution>()
+            .Property(execution => execution.FailureReason)
+            .HasMaxLength(500);
+
         modelBuilder.Entity<StepExecutionLog>()
             .Property(log => log.Output)
             .HasMaxLength(2000);
+
+        modelBuilder.Entity<StepExecutionLog>()
+            .Property(log => log.OutputJson)
+            .HasMaxLength(4000);
     }
 }

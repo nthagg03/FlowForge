@@ -1,3 +1,4 @@
+using FlowForge.Exceptions;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.ExecutionEngine;
@@ -71,7 +72,17 @@ public class WorkflowJobRunner : IWorkflowJobRunner
             workflowId,
             triggerId);
 
-        await _workflowExecutor.ExecuteAsync(workflowId, TriggerType.Schedule);
+        try
+        {
+            await _workflowExecutor.ExecuteAsync(workflowId, TriggerType.Schedule);
+        }
+        catch (ExecutionAlreadyRunningException)
+        {
+            _logger.LogWarning(
+                "Skipped concurrent scheduled execution for workflow {WorkflowId} (trigger {TriggerId}): an execution is already Running.",
+                workflowId,
+                triggerId);
+        }
     }
 
     [AutomaticRetry(Attempts = 0)]
@@ -87,6 +98,15 @@ public class WorkflowJobRunner : IWorkflowJobRunner
         }
 
         _logger.LogInformation("Starting webhook execution for workflow {WorkflowId}.", workflowId);
-        await _workflowExecutor.ExecuteAsync(workflowId, TriggerType.Webhook);
+        try
+        {
+            await _workflowExecutor.ExecuteAsync(workflowId, TriggerType.Webhook);
+        }
+        catch (ExecutionAlreadyRunningException)
+        {
+            _logger.LogWarning(
+                "Skipped concurrent webhook execution for workflow {WorkflowId}: an execution is already Running.",
+                workflowId);
+        }
     }
 }

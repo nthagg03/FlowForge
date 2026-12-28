@@ -509,15 +509,16 @@ public class ApiIntegrationTests
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var admin = await db.Users.SingleAsync(u => u.Email == "admin@test.local");
-            var wf = new FlowForge.Models.Entities.Workflow("Recovery Test", admin.Id) { Status = WorkflowStatus.Active };
-            db.Workflows.Add(wf);
+            var wf1 = new FlowForge.Models.Entities.Workflow("Recovery Test Old", admin.Id) { Status = WorkflowStatus.Active };
+            var wf2 = new FlowForge.Models.Entities.Workflow("Recovery Test Fresh", admin.Id) { Status = WorkflowStatus.Active };
+            db.Workflows.AddRange(wf1, wf2);
             await db.SaveChangesAsync();
 
-            var oldExec = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            var oldExec = new FlowForge.Models.Entities.WorkflowExecution(wf1.Id, TriggerType.Manual)
             {
                 StartedAt = DateTime.UtcNow.AddMinutes(-5)
             };
-            var freshExec = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            var freshExec = new FlowForge.Models.Entities.WorkflowExecution(wf2.Id, TriggerType.Manual)
             {
                 StartedAt = DateTime.UtcNow.AddMinutes(5)
             };

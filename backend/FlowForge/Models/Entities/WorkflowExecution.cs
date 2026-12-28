@@ -2,7 +2,7 @@ using FlowForge.Models.Enums;
 
 namespace FlowForge.Models.Entities;
 
-public class WorkflowExecution 
+public class WorkflowExecution
 {
     public int Id { get; set; }
     public int WorkflowId { get; set; }
@@ -10,6 +10,9 @@ public class WorkflowExecution
     public DateTime StartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
     public ExecutionStatus Status { get; set; }
+    public string? WorkflowNameSnapshot { get; set; }
+    public string? StepsSnapshotJson { get; set; }
+    public string? FailureReason { get; set; }
 
     public Workflow Workflow { get; set; } = null!;
     public ICollection<StepExecutionLog> StepExecutionLogs { get; set; } = new List<StepExecutionLog>();

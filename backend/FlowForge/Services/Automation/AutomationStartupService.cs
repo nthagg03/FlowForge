@@ -49,7 +49,7 @@ public class AutomationStartupService : IHostedService
         var recoveredCount = await executionRepository.MarkStaleRunningExecutionsAsFailedAsync(
             startupUtc,
             completedAt,
-            "Execution interrupted by server restart.");
+            "Execution interrupted by worker crash or restart.");
 
         if (recoveredCount > 0)
         {

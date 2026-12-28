@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Enums;
@@ -5,6 +7,7 @@ using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Auth;
 using FlowForge.Services.ExecutionEngine;
 using FlowForge.Services.Interfaces;
+using FlowForge.Services.Security;
 
 namespace FlowForge.Services;
 
@@ -16,17 +19,20 @@ public class ExecutionService : IExecutionService
     private readonly IWorkflowService _workflowService;
     private readonly ICurrentUserService _currentUserService;
     private readonly IExecutionCancellationRegistry _cancellationRegistry;
+    private readonly IConfigProtectionService _configProtection;
 
     public ExecutionService(
         IExecutionRepository executionRepository,
         IWorkflowService workflowService,
         ICurrentUserService currentUserService,
-        IExecutionCancellationRegistry cancellationRegistry)
+        IExecutionCancellationRegistry cancellationRegistry,
+        IConfigProtectionService configProtection)
     {
         _executionRepository = executionRepository;
         _workflowService = workflowService;
         _currentUserService = currentUserService;
         _cancellationRegistry = cancellationRegistry;
+        _configProtection = configProtection;
     }
 
     public async Task<PagedResultDto<ExecutionListItemDto>> GetExecutionsAsync(
@@ -64,7 +70,7 @@ public class ExecutionService : IExecutionService
             {
                 Id = e.Id,
                 WorkflowId = e.WorkflowId,
-                WorkflowName = e.Workflow.Name,
+                WorkflowName = e.WorkflowNameSnapshot ?? e.Workflow.Name,
                 TriggerType = e.TriggerType,
                 Status = e.Status,
                 StartedAt = e.StartedAt,
@@ -109,22 +115,28 @@ public class ExecutionService : IExecutionService
             throw new ForbiddenException("You do not have permission to access this execution.");
         }
 
+        var hasSnapshot = !string.IsNullOrEmpty(execution.StepsSnapshotJson);
+
         return new ExecutionDetailDto
         {
             Id = execution.Id,
             WorkflowId = execution.WorkflowId,
+            WorkflowName = execution.WorkflowNameSnapshot ?? execution.Workflow.Name,
             TriggerType = execution.TriggerType,
             Status = execution.Status,
             StartedAt = execution.StartedAt,
             CompletedAt = execution.CompletedAt,
+            FailureReason = execution.FailureReason,
+            SnapshotSteps = ReadRedactedSnapshot(execution.StepsSnapshotJson),
             StepLogs = execution.StepExecutionLogs.Select(l => new StepExecutionLogResponseDto
             {
                 Id = l.Id,
                 StepId = l.StepId,
-                Order = l.Step.Order,
-                ActionType = l.Step.ActionType,
+                Order = hasSnapshot ? l.StepOrder : l.Step.Order,
+                ActionType = hasSnapshot ? l.StepActionType : l.Step.ActionType,
                 Status = l.Status,
                 Output = l.Output,
+                OutputJson = l.OutputJson,
                 ErrorMessage = l.ErrorMessage,
                 AttemptCount = l.AttemptCount,
                 StartedAt = l.StartedAt,
@@ -158,5 +170,38 @@ public class ExecutionService : IExecutionService
     {
         var userId = _currentUserService.IsAdmin ? (int?)null : _currentUserService.UserId;
         return _executionRepository.GetDashboardSummaryAsync(userId);
+    }
+
+    private List<ExecutionSnapshotStepDto>? ReadRedactedSnapshot(string? encryptedSnapshotJson)
+    {
+        if (string.IsNullOrWhiteSpace(encryptedSnapshotJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            var rawJson = _configProtection.Unprotect(encryptedSnapshotJson);
+            var steps = JsonSerializer.Deserialize<List<ExecutionStepSnapshot>>(rawJson);
+            if (steps is null)
+            {
+                return null;
+            }
+
+            return steps
+                .OrderBy(s => s.Order)
+                .Select(s => new ExecutionSnapshotStepDto
+                {
+                    StepId = s.StepId,
+                    Order = s.Order,
+                    ActionType = s.ActionType,
+                    ConfigJson = _configProtection.RedactStepConfig(s.ActionType, s.ConfigJson)
+                })
+                .ToList();
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            return null;
+        }
     }
 }

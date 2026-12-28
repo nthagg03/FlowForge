@@ -1,8 +1,10 @@
 using FlowForge.Data;
+using FlowForge.Exceptions;
 using FlowForge.Models.DTOs;
 using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace FlowForge.Repositories;
@@ -19,8 +21,30 @@ public class ExecutionRepository : IExecutionRepository
     public async Task<WorkflowExecution> CreateExecutionAsync(WorkflowExecution execution)
     {
         _dbContext.WorkflowExecutions.Add(execution);
-        await _dbContext.SaveChangesAsync();
+        try
+        {
+            await _dbContext.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (IsActiveExecutionConflict(ex))
+        {
+            _dbContext.Entry(execution).State = EntityState.Detached;
+            throw new ExecutionAlreadyRunningException(execution.WorkflowId);
+        }
+
         return execution;
+    }
+
+    private static bool IsActiveExecutionConflict(DbUpdateException ex)
+    {
+        if (ex.InnerException is SqlException { Number: 2601 or 2627 } sqlEx &&
+            sqlEx.Message.Contains("IX_WorkflowExecutions_WorkflowId_ActiveRunning", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var message = ex.InnerException?.Message ?? string.Empty;
+        return message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase) &&
+            message.Contains("WorkflowExecutions.WorkflowId", StringComparison.OrdinalIgnoreCase);
     }
 
     public async Task<StepExecutionLog> CreateStepLogAsync(StepExecutionLog log)
@@ -192,6 +216,7 @@ public class ExecutionRepository : IExecutionRepository
             .Where(e => e.Status == ExecutionStatus.Running && e.StartedAt < startedBeforeUtc)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(e => e.Status, ExecutionStatus.Failed)
-                .SetProperty(e => e.CompletedAt, completedAt));
+                .SetProperty(e => e.CompletedAt, completedAt)
+                .SetProperty(e => e.FailureReason, errorMessage));
     }
 }
