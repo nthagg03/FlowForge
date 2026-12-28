@@ -78,5 +78,18 @@ services:
     ports:
       - "${API_PORT:-8080}:8080"
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
+    container_name: flowforge-frontend
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+
 volumes:
   sqlserver-data:

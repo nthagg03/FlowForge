@@ -69,6 +69,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint
+        run: npm run lint
+
       - name: Build production bundle
         run: npm run build
 
@@ -81,5 +84,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build Docker image
-        run: docker build -t flowforge:ci ./backend
+      - name: Validate Docker Compose config
+        env:
+          SA_PASSWORD: "CiSqlPassword!2026"
+          DB_APP_PASSWORD: "CiAppPassword!2026"
+          JWT_KEY: "Ci-Docker-Compose-Check-Key-At-Least-32-Chars!"
+        run: docker compose config --quiet
+
+      - name: Build backend Docker image
+        run: docker build -t flowforge-api:ci ./backend
+
+      - name: Build frontend Docker image
+        run: docker build -t flowforge-frontend:ci ./frontend
