@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FlowForge.Models.Enums;
 
 namespace FlowForge.Services.ExecutionEngine;
@@ -11,6 +12,7 @@ public class CallApiActionHandler : IActionHandler
 
     private const int MaxResponseBytes = 64 * 1024;
     private const int MaxOutputBodyLength = 1000;
+    private const int MaxOutputJsonLength = 4000;
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<CallApiActionHandler> _logger;
@@ -77,11 +79,13 @@ public class CallApiActionHandler : IActionHandler
                 HttpCompletionOption.ResponseHeadersRead,
                 requestCts.Token);
 
-            var bodyPreview = await ReadBoundedResponseBodyAsync(response.Content, requestCts.Token);
+            var rawBody = await ReadBoundedResponseBodyAsync(response.Content, requestCts.Token);
+            var bodyPreview = rawBody.Length <= MaxOutputBodyLength ? rawBody : rawBody[..MaxOutputBodyLength];
             var statusCode = (int)response.StatusCode;
             var reason = response.ReasonPhrase ?? string.Empty;
             var statusLine = string.IsNullOrEmpty(reason) ? $"{statusCode}" : $"{statusCode} {reason}";
             var output = string.IsNullOrEmpty(bodyPreview) ? statusLine : $"{statusLine}\n{bodyPreview}";
+            var outputJson = BuildOutputJson(statusCode, reason, rawBody, bodyPreview);
 
             _logger.LogInformation(
                 "CallApi {Method} to {Host} completed with status {StatusCode}",
@@ -91,7 +95,7 @@ public class CallApiActionHandler : IActionHandler
 
             if (statusCode is >= 200 and <= 299)
             {
-                return ActionExecutionResult.Succeeded(output);
+                return ActionExecutionResult.Succeeded(output, outputJson);
             }
 
             // 429/503 indicate explicit pre-processing rejection (safe to retry).
@@ -102,7 +106,8 @@ public class CallApiActionHandler : IActionHandler
                 return ActionExecutionResult.Failed(
                     $"HTTP request failed with status {statusLine}.",
                     isRetryable: true,
-                    output: output);
+                    output: output,
+                    outputJson: outputJson);
             }
 
             if (statusCode is >= 300 and <= 399)
@@ -110,13 +115,15 @@ public class CallApiActionHandler : IActionHandler
                 return ActionExecutionResult.Failed(
                     $"HTTP redirects are not allowed (status {statusLine}).",
                     isRetryable: false,
-                    output: output);
+                    output: output,
+                    outputJson: outputJson);
             }
 
             return ActionExecutionResult.Failed(
                 $"HTTP request failed with status {statusLine}.",
                 isRetryable: false,
-                output: output);
+                output: output,
+                outputJson: outputJson);
         }
         catch (OperationCanceledException)
         {
@@ -151,6 +158,38 @@ public class CallApiActionHandler : IActionHandler
                     ? "HTTP request failed due to a network error."
                     : "HTTP request failed due to a network error; non-idempotent request not retried without Idempotency-Key.",
                 isRetryable: isSafeToRetryUncertain);
+        }
+    }
+
+    private static string BuildOutputJson(int statusCode, string reasonPhrase, string rawBody, string bodyPreview)
+    {
+        if (!string.IsNullOrWhiteSpace(rawBody))
+        {
+            try
+            {
+                var parsed = JsonNode.Parse(rawBody);
+                var json = JsonSerializer.Serialize(new { statusCode, reasonPhrase, body = parsed });
+                if (json.Length <= MaxOutputJsonLength)
+                {
+                    return json;
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall back to bounded plain-text body preview below.
+            }
+        }
+
+        var fallbackBody = bodyPreview;
+        while (true)
+        {
+            var json = JsonSerializer.Serialize(new { statusCode, reasonPhrase, body = fallbackBody });
+            if (json.Length <= MaxOutputJsonLength || fallbackBody.Length == 0)
+            {
+                return json;
+            }
+
+            fallbackBody = fallbackBody[..Math.Max(0, fallbackBody.Length - 200)];
         }
     }
 
@@ -298,7 +337,6 @@ public class CallApiActionHandler : IActionHandler
             return string.Empty;
         }
 
-        var text = Encoding.UTF8.GetString(buffer, 0, totalRead);
-        return text.Length <= MaxOutputBodyLength ? text : text[..MaxOutputBodyLength];
+        return Encoding.UTF8.GetString(buffer, 0, totalRead);
     }
 }

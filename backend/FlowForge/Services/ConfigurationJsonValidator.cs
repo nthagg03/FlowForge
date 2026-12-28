@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using FlowForge.Models.Enums;
+using FlowForge.Services.ExecutionEngine;
 using MimeKit;
 
 namespace FlowForge.Services;
@@ -43,11 +44,38 @@ public static class ConfigurationJsonValidator
         switch (actionType)
         {
             case ActionType.WriteLog:
-                return RequireString(config, "message", out errorMessage);
+                return RequireString(config, "message", out var logMessage, out errorMessage) &&
+                    (!ExecutionExpressionResolver.ContainsExpression(logMessage) ||
+                     ExecutionExpressionResolver.TryValidateSyntax(logMessage, out errorMessage));
 
             case ActionType.CallApi:
-                if (!RequireString(config, "url", out var url, out errorMessage) ||
-                    !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                if (!RequireString(config, "url", out var url, out errorMessage))
+                {
+                    return false;
+                }
+
+                if (ExecutionExpressionResolver.ContainsExpression(url))
+                {
+                    if (url.Length > MaxCallApiUrlLength)
+                    {
+                        errorMessage = $"ConfigJson url must be at most {MaxCallApiUrlLength} characters.";
+                        return false;
+                    }
+
+                    if (!ExecutionExpressionResolver.TryValidateSyntax(url, out errorMessage))
+                    {
+                        return false;
+                    }
+
+                    if (!url.StartsWith("{{", StringComparison.Ordinal) &&
+                        !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                        !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        errorMessage = "ConfigJson url must use http or https scheme.";
+                        return false;
+                    }
+                }
+                else if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
                     (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
                     !string.IsNullOrEmpty(uri.UserInfo) ||
                     url.Length > MaxCallApiUrlLength)
@@ -87,20 +115,46 @@ public static class ConfigurationJsonValidator
                         errorMessage = $"body must not exceed {MaxCallApiBodyBytes} bytes.";
                         return false;
                     }
+
+                    if (ExecutionExpressionResolver.ContainsExpression(bodyValue) &&
+                        !ExecutionExpressionResolver.TryValidateSyntax(bodyValue, out errorMessage))
+                    {
+                        return false;
+                    }
                 }
 
                 errorMessage = string.Empty;
                 return true;
 
             case ActionType.SendEmail:
-                if (!RequireString(config, "to", out var to, out errorMessage) || !MailboxAddress.TryParse(to, out _))
+                if (!RequireString(config, "to", out var to, out errorMessage))
+                {
+                    return false;
+                }
+
+                if (ExecutionExpressionResolver.ContainsExpression(to))
+                {
+                    if (!ExecutionExpressionResolver.TryValidateSyntax(to, out errorMessage))
+                    {
+                        return false;
+                    }
+                }
+                else if (!MailboxAddress.TryParse(to, out _))
                 {
                     errorMessage = "ConfigJson must contain a valid email address in to for SendEmail.";
                     return false;
                 }
 
-                return RequireString(config, "subject", out errorMessage) &&
-                    RequireString(config, "body", out errorMessage);
+                if (!RequireString(config, "subject", out var subject, out errorMessage) ||
+                    (ExecutionExpressionResolver.ContainsExpression(subject) &&
+                     !ExecutionExpressionResolver.TryValidateSyntax(subject, out errorMessage)))
+                {
+                    return false;
+                }
+
+                return RequireString(config, "body", out var emailBody, out errorMessage) &&
+                    (!ExecutionExpressionResolver.ContainsExpression(emailBody) ||
+                     ExecutionExpressionResolver.TryValidateSyntax(emailBody, out errorMessage));
 
             default:
                 errorMessage = "ActionType is not supported.";
@@ -252,6 +306,12 @@ public static class ConfigurationJsonValidator
                 value.Contains('\n'))
             {
                 errorMessage = $"Header '{property.Name}' value is invalid or exceeds the maximum allowed length.";
+                return false;
+            }
+
+            if (ExecutionExpressionResolver.ContainsExpression(value) &&
+                !ExecutionExpressionResolver.TryValidateSyntax(value, out errorMessage))
+            {
                 return false;
             }
         }

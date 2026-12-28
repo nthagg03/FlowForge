@@ -15,7 +15,7 @@ public class MailKitEmailSender : IEmailSender
         _options = options.Value;
     }
 
-    public async Task SendAsync(string to, string subject, string body, CancellationToken cancellationToken = default)
+    public async Task<string?> SendAsync(string to, string subject, string body, CancellationToken cancellationToken = default)
     {
         var message = new MimeMessage();
         message.From.Add(MailboxAddress.Parse(_options.From));
@@ -43,5 +43,6 @@ public class MailKitEmailSender : IEmailSender
 
         await client.SendAsync(new SendRequest(message), cancellationToken);
         await client.DisconnectAsync(quit: true, cancellationToken);
+        return message.MessageId;
     }
 }

@@ -78,9 +78,10 @@ public class SendEmailActionHandler : IActionHandler
 
         try
         {
-            await _emailSender.SendAsync(config.To, config.Subject, config.Body, requestCts.Token);
+            var messageId = await _emailSender.SendAsync(config.To, config.Subject, config.Body, requestCts.Token);
             _logger.LogInformation("Email sent via SMTP to {To} with subject '{Subject}'", config.To, config.Subject);
-            return ActionExecutionResult.Succeeded($"Email sent to {config.To}");
+            var outputJson = JsonSerializer.Serialize(new { sent = true, to = config.To, messageId });
+            return ActionExecutionResult.Succeeded($"Email sent to {config.To}", outputJson);
         }
         catch (OperationCanceledException)
         {

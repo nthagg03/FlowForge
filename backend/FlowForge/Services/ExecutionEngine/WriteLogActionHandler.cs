@@ -1,11 +1,11 @@
 using System.Text.Json;
 using FlowForge.Models.Enums;
-using Microsoft.Extensions.Logging;
 
 namespace FlowForge.Services.ExecutionEngine;
 
 public class WriteLogActionHandler : IActionHandler
 {
+    private const int MaxStructuredMessageLength = 1000;
     private readonly ILogger<WriteLogActionHandler> _logger;
 
     public WriteLogActionHandler(ILogger<WriteLogActionHandler> logger)
@@ -39,6 +39,11 @@ public class WriteLogActionHandler : IActionHandler
 
         _logger.LogInformation("{Message}", config.Message);
 
-        return Task.FromResult(ActionExecutionResult.Succeeded(config.Message));
+        var truncatedMessage = config.Message.Length <= MaxStructuredMessageLength
+            ? config.Message
+            : config.Message[..MaxStructuredMessageLength];
+        var outputJson = JsonSerializer.Serialize(new { logged = true, message = truncatedMessage });
+
+        return Task.FromResult(ActionExecutionResult.Succeeded(config.Message, outputJson));
     }
 }

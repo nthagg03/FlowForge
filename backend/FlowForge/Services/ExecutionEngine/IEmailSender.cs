@@ -2,5 +2,5 @@ namespace FlowForge.Services.ExecutionEngine;
 
 public interface IEmailSender
 {
-    Task SendAsync(string to, string subject, string body, CancellationToken cancellationToken = default);
+    Task<string?> SendAsync(string to, string subject, string body, CancellationToken cancellationToken = default);
 }
