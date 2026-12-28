@@ -118,6 +118,7 @@ export interface StepExecutionLogResponseDto {
   actionType: ActionType;
   status: ExecutionStatus;
   output: string | null;
+  outputJson?: string | null;
   errorMessage: string | null;
   attemptCount: number;
   startedAt: string;
@@ -125,6 +126,8 @@ export interface StepExecutionLogResponseDto {
 }
 
 export interface ExecutionDetailDto extends ExecutionResponseDto {
+  workflowName?: string | null;
+  failureReason?: string | null;
   stepLogs: StepExecutionLogResponseDto[];
 }
 

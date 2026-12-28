@@ -191,7 +191,7 @@ export function ExecutionDetailPage() {
     );
   }
 
-  const displayWorkflowName = workflowName ?? `Workflow #${execution.workflowId}`;
+  const displayWorkflowName = execution.workflowName ?? workflowName ?? `Workflow #${execution.workflowId}`;
 
   return (
     <div>
@@ -321,10 +321,10 @@ export function ExecutionDetailPage() {
                   <span className="badge badge-success">All steps completed successfully</span>
                 )}
                 {execution.status === ExecutionStatus.Failed && (
-                  <span className="badge badge-danger">Execution stopped on failure</span>
+                  <span className="badge badge-danger">{execution.failureReason ?? 'Execution stopped on failure'}</span>
                 )}
                 {execution.status === ExecutionStatus.Cancelled && (
-                  <span className="badge badge-neutral">Execution was cancelled</span>
+                  <span className="badge badge-neutral">{execution.failureReason ?? 'Execution was cancelled'}</span>
                 )}
                 {isRunning && <span className="field-hint">Auto-refreshing every 2s...</span>}
               </div>
@@ -411,6 +411,15 @@ export function ExecutionDetailPage() {
                         Output (sanitized, max 2000 chars):
                       </div>
                       <pre className="mono-box">{log.output}</pre>
+                    </div>
+                  )}
+
+                  {log.outputJson && (
+                    <div style={{ marginTop: 10 }}>
+                      <div className="field-hint" style={{ marginBottom: 4 }}>
+                        Structured Output JSON (max 4000 chars):
+                      </div>
+                      <pre className="mono-box">{log.outputJson}</pre>
                     </div>
                   )}
                 </div>

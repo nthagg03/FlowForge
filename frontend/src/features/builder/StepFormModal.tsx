@@ -94,19 +94,21 @@ export function StepInspectorForm({
         setValidationError('URL must be at most 2048 characters.');
         return;
       }
-      try {
-        const parsed = new URL(trimmedUrl);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          setValidationError('URL must use http:// or https://.');
+      if (!trimmedUrl.includes('{{')) {
+        try {
+          const parsed = new URL(trimmedUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            setValidationError('URL must use http:// or https://.');
+            return;
+          }
+          if (parsed.username || parsed.password) {
+            setValidationError('URL must not contain user credentials.');
+            return;
+          }
+        } catch {
+          setValidationError('Please enter a valid absolute URL.');
           return;
         }
-        if (parsed.username || parsed.password) {
-          setValidationError('URL must not contain user credentials.');
-          return;
-        }
-      } catch {
-        setValidationError('Please enter a valid absolute URL.');
-        return;
       }
 
       const headersObj: Record<string, string> = {};
@@ -140,8 +142,8 @@ export function StepInspectorForm({
       return;
     }
 
-    if (!emailTo.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTo.trim())) {
-      setValidationError('A valid recipient email address is required.');
+    if (!emailTo.trim() || (!emailTo.includes('{{') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTo.trim()))) {
+      setValidationError('A valid recipient email address (or step expression) is required.');
       return;
     }
     if (!emailSubject.trim()) {
@@ -195,6 +197,9 @@ export function StepInspectorForm({
             <option value={ActionType.CallApi}>Call API</option>
             <option value={ActionType.SendEmail}>Send Email</option>
           </select>
+          <span className="field-hint">
+            Supports previous step outputs using <code>{'{{steps.1.output.field}}'}</code>.
+          </span>
         </div>
 
         {actionType === ActionType.WriteLog && (
