@@ -6,9 +6,30 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 
 ### Highlights
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
-- **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with BCrypt-hashed secrets).
-- **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, JWT Bearer authentication with BCrypt password hashing, and per-user ownership authorization (`User` vs `Admin`).
-- **Automated Verification & Packaging**: 92 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, JWT refresh/logout rotation, legacy plaintext migration, and execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI.
+- **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers with overlap protection) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with server-generated 256-bit secrets hashed with SHA-256).
+- **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, per-IP rate limiting on `/api/auth/*` and `/api/webhooks/*`, JWT Bearer authentication with BCrypt password hashing & refresh-token reuse revocation, and per-user ownership authorization (`User` vs `Admin`).
+- **Automated Verification & Packaging**: 137 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout & reuse revocation, per-IP rate limiting with `ForwardedHeaders`, Phase 9 expression data flow & encrypted snapshot concurrency, and daily execution retention cleanup), fullstack Docker Compose (Nginx frontend + .NET API + SQL Server with least-privilege login), and GitHub Actions CI with a SQL Server 2022 service container.
+
+---
+
+## Repository Structure
+
+```text
+FlowForge/
+├── backend/
+│   ├── FlowForge/            # ASP.NET Core Web API (.NET 10)
+│   │   └── Infrastructure/   # GlobalExceptionHandler, DatabaseHealthCheck
+│   ├── FlowForge.Tests/      # xUnit unit & integration tests
+│   ├── FlowForge.slnx
+│   ├── Dockerfile
+│   └── .dockerignore
+├── frontend/                 # React + TypeScript + Vite
+│   ├── Dockerfile            # Multi-stage Node 24 -> Nginx 1.27
+│   └── nginx.conf            # SPA fallback, /api proxy & security headers
+├── .github/workflows/ci.yml
+├── docker-compose.yml
+└── .env.example
+```
 
 ---
 
@@ -16,7 +37,8 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 
 ```mermaid
 flowchart LR
-    Client["Client / REST API"] -->|JWT Bearer| Controllers
+    Browser["Browser"] --> Frontend["Frontend (React + TypeScript + Vite / Nginx)"]
+    Frontend -->|"/api (JWT Bearer)"| Controllers
     WebhookCaller["External Webhook"] -->|X-Webhook-Secret| Webhooks["WebhooksController"]
     HangfireCron["Hangfire Cron Scheduler"] --> JobRunner["WorkflowJobRunner"]
 
@@ -130,25 +152,33 @@ sequenceDiagram
   - Rejects `Host`, `Content-Length`, `Transfer-Encoding`, and `Connection` headers; enforces at most 20 headers and a 4096-character header value limit (validated at step creation with `400 Bad Request` and re-checked at runtime).
   - Request body limited to 64 KB.
   - Response reading uses `HttpCompletionOption.ResponseHeadersRead` and reads at most 64 KB; `Output` records the status code, reason phrase, and up to 1000 characters of the response body (response headers are not persisted).
-- **Timeouts & Retry Classification**:
-  - 15-second per-request timeout using a `CancellationTokenSource` linked to the executor's 60-second token (executor cancellation rethrows `OperationCanceledException`; per-request timeout returns a retryable failure).
+- **Timeouts & Idempotent Retry Classification**:
+  - 15-second per-request timeout using a `CancellationTokenSource` linked to the executor's 60-second token (executor cancellation rethrows `OperationCanceledException`; per-request timeout is classified by method idempotency).
   - `2xx`: success.
-  - `408`, `429`, `5xx`, `HttpRequestException`, and per-request timeouts: retryable failure.
+  - `429` / `503`: always retryable (explicit pre-processing rejection).
+  - `408`, other `5xx`, `HttpRequestException`, and per-request timeouts: retryable for idempotent HTTP methods (`GET`, `PUT`, `DELETE`) or when the caller supplies an `Idempotency-Key` header; non-retryable for `POST`/`PATCH` without `Idempotency-Key` to prevent duplicate side effects.
   - `3xx`, other `4xx`, SSRF blocks, and invalid configuration: non-retryable failure.
 - **Data Privacy**: Request header values and request bodies are never written to application logs, `Output`, or `ErrorMessage`.
 
 ### 4. Automation (Hangfire Background Jobs, Webhooks & SMTP)
 - **Webhook Triggers (`POST /api/webhooks/{triggerId}`)**:
-  - Public endpoint authenticated via the `X-Webhook-Secret` header verified against the BCrypt-hashed `secretHash` stored in the trigger's `ConfigJson`.
+  - When creating a Webhook trigger (or changing a trigger from another type to `Webhook`), the server generates a cryptographically random 32-byte URL-safe secret, returns it **once** in `webhookSecret`, and stores only its SHA-256 hash (`secretSha256`).
+  - Regular `PUT /api/workflows/{workflowId}/triggers/{id}` updates on an existing Webhook trigger **preserve** the current secret; use `POST /api/workflows/{workflowId}/triggers/{id}/rotate-secret` to explicitly rotate it and invalidate the old secret.
+  - Public endpoint authenticated via the `X-Webhook-Secret` header using `CryptographicOperations.FixedTimeEquals`. Returns the same `401 Unauthorized` response (`"Invalid webhook request."`) for missing secrets, nonexistent triggers, non-webhook triggers, and mismatched secrets to prevent trigger enumeration.
+  - Legacy fallback support for pre-SHA256 BCrypt (`secretHash`) and plaintext (`secret`) rows remains temporarily in `WebhookService` for migration compatibility (scheduled for removal after migration completes, target `2027-03-31`).
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
+- **Rate Limiting & Reverse Proxy**:
+  - Per-IP fixed-window rate limiting (`AddRateLimiter`) protects `/api/auth/*` (`20 req/min` default, configurable via `RateLimiting:AuthPermitLimit`) and `/api/webhooks/*` (`60 req/min` default, configurable via `RateLimiting:WebhookPermitLimit`), returning RFC 9457 `429 Too Many Requests` with `Retry-After`.
+  - `UseForwardedHeaders()` runs before `UseRateLimiter()` and supports both `ForwardedHeaders:KnownProxies` (IPs) and `ForwardedHeaders:KnownIPNetworks` (CIDRs). In Docker Compose, `frontend` (Nginx) uses static IP `172.28.0.10` on `flowforge-net` and `api` sets `ForwardedHeaders__KnownProxies__0=172.28.0.10` so each real client IP gets its own rate-limit bucket. When deploying behind an external Nginx/load balancer, configure that proxy's IP/CIDR as well.
 - **Real SMTP Delivery (`SendEmailActionHandler`)**:
   - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
   - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries explicit transient 4xx SMTP rejections and TCP connect failures (`SocketException`), while **not** auto-retrying uncertain timeouts or mid-stream I/O drops to prevent duplicate email delivery.
-- **Schedule Triggers (Cron)**:
+- **Schedule Triggers (Cron) & Overlap Guard**:
   - Backed by Hangfire with SQL Server storage (`DefaultConnection`) and Hangfire Dashboard at `/hangfire` (local requests only by default).
   - Recurring jobs (`schedule-trigger-{triggerId}`) are automatically registered, updated, or removed whenever a trigger or workflow is created, edited, activated/deactivated, or deleted, and reconciled on startup.
-- **Startup Recovery**:
-  - `AutomationStartupService` marks any stale `Running` executions and step logs as `Failed` on startup so records never remain stuck after a crash.
+  - Protected by `[DisableConcurrentExecution]` and a `HasRunningExecutionAsync` check so slow runs never overlap the next cron tick.
+- **Startup Recovery (Race-Free)**:
+  - `AutomationStartupService` is registered before `AddHangfireServer()` and only marks `Running` executions/step logs whose `StartedAt` precedes the current startup UTC timestamp as `Failed`, preventing newly started jobs from being terminated.
 
 ### 5. Authentication & Ownership Authorization (JWT + BCrypt)
 - **JWT Bearer Authentication**:
@@ -164,9 +194,23 @@ sequenceDiagram
   - `/hangfire` Dashboard is enabled only in `Development` (local requests only).
 
 ### 6. Secret & Configuration Protection
-- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values and request bodies (`***`) in responses.
-- **Hashed Webhook Secrets & Legacy Migration**: `TriggerService` hashes Webhook `secret` values with BCrypt (`secretHash`) before saving and redacts them (`{"secret":"***"}`) in API responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
-- **Secrets Management**: `Jwt:Key`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control.
+- **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. **Threat-model note**: because `DataProtectionKeys` is stored in the same SQL Server database as the encrypted `Step.ConfigJson` column, this encryption primarily mitigates accidental column/log/API exposure rather than full database compromise; production deployments should additionally protect keys with an X.509 certificate or external KMS (e.g., Azure Key Vault / AWS KMS). `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values, request bodies, and sensitive URL query parameters (`key`, `token`, `secret`, `password`, `auth`, `sig`) as `***` in responses.
+- **JWT Signing Key, SeedAdmin Guard & Refresh Token Reuse Detection**: The API refuses to start if `Jwt:Key` is shorter than 32 bytes or starts with `ChangeMe`, or if `SeedAdmin:Password` (when `SeedAdmin:Email` and `SeedAdmin:Password` are configured) is shorter than 12 characters or starts with `ChangeMe`. Replaying a revoked refresh token immediately revokes all active refresh tokens for that user. Login always verifies a BCrypt hash (using a dummy hash for unknown emails) to reduce email-enumeration timing leaks.
+- **SHA-256 Webhook Secrets & Legacy Migration**: `TriggerService` generates 32-byte random Webhook secrets returned once and stores only their SHA-256 hash (`secretSha256`), redacting them as `{"secret":"***"}` in GET responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
+- **Frontend Token Storage & Security Headers (Known Trade-offs)**: The React frontend currently stores access and refresh tokens in `localStorage` (no `dangerouslySetInnerHTML`/`eval`, low XSS surface); for higher-assurance production deployments, move the refresh token into an `HttpOnly; Secure; SameSite` cookie and serve `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and frame-protection headers from your reverse proxy/static host.
+- **Secrets Management & Docker DB Privilege**: `Jwt:Key`, `DB_APP_PASSWORD`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control. In Docker Compose, SQL Server binds only to `127.0.0.1:1433` and the API connects using a dedicated `flowforge_app` login scoped to `FlowForgeDb` (`db_owner` is granted on that single database so `Database:AutoMigrate=true` can apply EF Core migrations at startup; it has no `sysadmin`/`sa` privileges).
+
+### 7. Data Flow & Execution Consistency (Phase 9)
+- **Structured Step Outputs**: Every step stores both human-readable `Output` (max 2000 chars) and bounded `OutputJson` (max 4000 chars): `WriteLog` (`{ logged, message }`), `CallApi` (`{ statusCode, reasonPhrase, body }` without request/response headers or request body), and `SendEmail` (`{ sent, to, messageId }`).
+- **Expression Resolution**: Downstream steps reference succeeded prior steps via `{{steps.<N>.output(.path)?}}` (including shorthand `{{steps.1.output.exchangeRate}}` for JSON `CallApi` bodies) across `WriteLog.message`, `CallApi.url`/`headers`/`body`, and `SendEmail.to`/`subject`/`body`. Standalone `}}` (such as nested JSON `{"user":{"name":"a"}}`) is treated as plain text; prefix with a backslash (`\{{...}}`) to emit a literal `{{`. Isolated per execution via `WorkflowExecutionContext`; blocks future/failed/null references, validates resolved length and CR/LF bounds for both `CallApi` and `SendEmail`, and enforces full URL + connection-time SSRF validation **after** resolution.
+- **Encrypted Execution Snapshots**: On execution start, `WorkflowExecutor` captures and encrypts an immutable snapshot (`StepsSnapshotJson` + `WorkflowNameSnapshot`). Mid-run workflow edits/reorders never alter an in-flight execution, and `ExecutionDetailDto.SnapshotSteps` returns redacted configs.
+- **Concurrency & Shutdown Distinction**: Filtered unique index `IX_WorkflowExecutions_WorkflowId_ActiveRunning` (`WHERE [Status] = 0`) enforces at most one active `Running` execution per workflow across multiple workers (`409 Conflict` for manual runs; clean skip for schedule/webhook). `FailureReason` distinguishes user cancellation (`Cancelled`), graceful `ApplicationStopping` shutdown (`Failed`), timeout (`Failed`), and worker crash recovery (`AutomationStartupService`).
+
+### 8. Observability & Operations (Phase 10)
+- **Correlation IDs & Structured Logging**: Every HTTP request echoes/generates `X-Correlation-ID` in a logging scope; `WorkflowExecutor` scopes `ExecutionId`, `WorkflowId`, and `TriggerType` around start, retry, step completion, and finalization logs without logging secrets.
+- **Database Health Check**: `GET /health` runs `DatabaseHealthCheck` (`CanConnectAsync`) so orchestrators detect SQL Server outages instead of reporting process liveness only.
+- **Execution Log Retention**: `AutomationStartupService` prunes completed executions older than `Retention:ExecutionLogDays` (default `30` days; set `0` to disable) on startup AND registers the daily Hangfire recurring job `system-execution-retention` (`0 3 * * *` UTC) so long-running servers keep tables bounded without affecting `Running` records.
+- **Production Frontend Proxy & Security Headers**: `frontend/nginx.conf` disables version disclosure (`server_tokens off`), caches immutable `/assets/` (`Cache-Control: public, immutable`), proxies `/api/` and `/health` same-origin to `api:8080` with forwarded IP headers, and sets `Content-Security-Policy` (note: `style-src 'unsafe-inline'` is an intentional trade-off for React/inline styles), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`. In production, terminate TLS (HTTPS) with `Strict-Transport-Security` (HSTS) in front of Nginx.
 
 ---
 
@@ -197,7 +241,8 @@ sequenceDiagram
 | `POST` | `/api/workflows/{workflowId}/steps` | Add a step to a workflow |
 | `GET` | `/api/workflows/{workflowId}/steps` | Get all steps for a workflow ordered by `Order` |
 | `GET` | `/api/workflows/{workflowId}/steps/{id}` | Get step by ID |
-| `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order |
+| `PUT` | `/api/workflows/{workflowId}/steps/reorder` | Atomically reorder all steps in a single DB transaction (`{ stepIds }`) |
+| `PUT` | `/api/workflows/{workflowId}/steps/{id}` | Update step configuration and order (preserves redacted `***` `CallApi` secrets) |
 | `DELETE` | `/api/workflows/{workflowId}/steps/{id}` | Delete step (prevents deletion if execution logs exist -> `409 Conflict`) |
 
 ### Triggers (`[Authorize]`)
@@ -206,7 +251,8 @@ sequenceDiagram
 | `POST` | `/api/workflows/{workflowId}/triggers` | Add a trigger to a workflow (`0 = Schedule`, `1 = Webhook`, `2 = Manual`) |
 | `GET` | `/api/workflows/{workflowId}/triggers` | List all triggers for a workflow |
 | `GET` | `/api/workflows/{workflowId}/triggers/{id}` | Get trigger by ID |
-| `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration |
+| `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration (preserves existing Webhook secret unless transitioning to Webhook) |
+| `POST` | `/api/workflows/{workflowId}/triggers/{id}/rotate-secret` | Explicitly rotate a Webhook trigger's 256-bit secret and return the new secret once |
 | `DELETE` | `/api/workflows/{workflowId}/triggers/{id}` | Delete trigger |
 
 ### Webhooks, Health & Dashboard
@@ -216,9 +262,11 @@ sequenceDiagram
 | `GET` | `/health` | Health check endpoint (`200 Healthy`) |
 | `GET` | `/hangfire` | Hangfire Dashboard (enabled only in `Development`, local requests only) |
 
-### Executions (`[Authorize]`)
+### Dashboard & Executions (`[Authorize]`)
 | Method | Route | Description |
 |---|---|---|
+| `GET` | `/api/dashboard/summary` | Workflow & execution summary counts + 10 recent executions (scoped per user or all for Admin) |
+| `GET` | `/api/executions` | Paginated global executions filtered by `workflowId`, `status`, `from`, `to`, `page`, `pageSize` |
 | `GET` | `/api/workflows/{workflowId}/executions` | Get paginated executions for a workflow (newest first, `page` & `pageSize`) |
 | `GET` | `/api/executions/{id}` | Get execution details with chronological step logs (`0 = Running`, `1 = Success`, `2 = Failed`, `3 = Cancelled`) |
 | `POST` | `/api/executions/{id}/cancel` | Request cancellation of an active `Running` execution (`202 Accepted`; `409` if not running) |
@@ -232,15 +280,19 @@ sequenceDiagram
 ```bash
 cp .env.example .env
 ```
-2. Start SQL Server 2022 and the FlowForge API (auto-applies EF Core migrations and persists Data Protection keys in a Docker volume):
+2. Start SQL Server 2022, one-shot `sqlserver-init` (creates least-privilege `flowforge_app` login), the FlowForge API, and the Nginx-served React frontend:
 ```bash
 docker compose up --build
 ```
-3. Verify the API is healthy:
+3. Open the app at `http://localhost:3000` (API bound strictly to `127.0.0.1:8080`, SQL Server bound to `127.0.0.1:1433`). Verify health:
 ```bash
-curl http://localhost:8080/health
+curl http://localhost:3000/health
 ```
 *(In `Production` mode, `/hangfire` and `/openapi/v1.json` are disabled by default. Set `ASPNETCORE_ENVIRONMENT=Development` in `.env` to inspect the Hangfire Dashboard locally.)*
+
+#### Deployment & Rollback Checklist
+- Replace all `ChangeMe*` values in `.env` (`JWT_KEY` ≥ 32 bytes, `SEED_ADMIN_PASSWORD` ≥ 12 chars, `SA_PASSWORD`, `DB_APP_PASSWORD`) and set `ForwardedHeaders__KnownProxies__0` if running behind an external reverse proxy/load balancer.
+- Back up SQL Server before deploying schema migrations. Migrations in this repository are additive (non-destructive); roll back by redeploying the previous image tag and reverting only additive columns/indexes if required.
 
 ### Option B: Run Locally (.NET 10 + SQL Server Express)
 
@@ -249,8 +301,9 @@ curl http://localhost:8080/health
 - SQL Server Express / LocalDB
 
 ### Configuration
-Update the database connection string in `appsettings.json` if needed, then configure `Jwt:Key` (minimum 32 bytes) and optional `SeedAdmin` credentials via `dotnet user-secrets`:
+Update the database connection string in `backend/FlowForge/appsettings.json` if needed, then configure `Jwt:Key` (minimum 32 bytes) and optional `SeedAdmin` credentials via `dotnet user-secrets`:
 ```bash
+cd backend/FlowForge
 dotnet user-secrets set "Jwt:Key" "your-strong-signing-key-at-least-32-characters"
 dotnet user-secrets set "SeedAdmin:Email" "admin@flowforge.local"
 dotnet user-secrets set "SeedAdmin:Password" "Admin@123456"
@@ -270,23 +323,51 @@ dotnet user-secrets set "Smtp:Password" "smtp-password"
 
 ### Apply Migrations
 ```bash
+cd backend/FlowForge
 dotnet ef database update
 ```
 
 ### Run the Application
 ```bash
+cd backend/FlowForge
 dotnet run
 ```
 
+### Run the Frontend (React + TypeScript + Vite)
+1. Copy the environment file (default points to `http://localhost:5083`):
+```bash
+cd frontend
+cp .env.example .env
+```
+2. Install dependencies and start the Vite dev server (`http://localhost:5173`):
+```bash
+npm install
+npm run dev
+```
+3. Build for production:
+```bash
+npm run build
+```
+Backend CORS origins are configured via `Cors:AllowedOrigins` (default `http://localhost:5173` in `appsettings.Development.json`; set `Cors__AllowedOrigins__0` in Production).
+
 ### Run Unit & Integration Tests
 ```bash
-dotnet test FlowForge.slnx
+dotnet test backend/FlowForge.slnx
 ```
 
 ### Testing the Endpoints
-Open and run requests in `FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
+Open and run requests in `backend/FlowForge/FlowForge.http` using Visual Studio, VS Code REST Client extension, or JetBrains Rider (run `#0 authLogin` first to populate `{{token}}`).
 
 ### CI/CD
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main`:
-1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 87 unit and integration tests).
-2. `docker build` to verify the multi-stage Linux container image.
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main` with a SQL Server 2022 service container:
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 137 unit, HTTP integration, and real SQL Server + Hangfire tests).
+2. `npm ci`, `npm run lint`, and `npm run build` in `frontend/` (oxlint + TypeScript + Vite production bundle).
+3. `docker compose config --quiet` and Docker image builds for both `backend/` and `frontend/`.
+
+---
+
+## Portfolio / CV Highlights
+- Built **FlowForge**, a fullstack modular-monolith workflow automation platform with ASP.NET Core (.NET 10), EF Core, SQL Server, Hangfire, and React/TypeScript (8 screens including a 3-pane sequential Workflow Studio and live execution monitoring).
+- Designed a resilient execution engine supporting structured step outputs, isolated `{{steps.<N>.output...}}` expression resolution, encrypted execution snapshots, idempotency-aware retries, real MailKit SMTP delivery, user cancellation, and crash/shutdown recovery.
+- Implemented layered security: connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback`), ASP.NET Core Data Protection encryption at rest, JWT auth with BCrypt + refresh-token reuse revocation, server-generated SHA-256 webhook secrets (`FixedTimeEquals`), uniform `401` anti-enumeration, and per-IP rate limiting with `ForwardedHeaders`.
+- Automated quality & packaging with 137 xUnit/Moq unit and real SQL Server + Hangfire integration tests, multi-stage Docker images (API + Nginx frontend with CSP headers and least-privilege SQL login), and GitHub Actions CI.

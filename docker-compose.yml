@@ -2,12 +2,14 @@ services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: flowforge-sqlserver
+    networks:
+      - flowforge-net
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${SA_PASSWORD:?Set SA_PASSWORD in .env}"
       MSSQL_PID: "Express"
     ports:
-      - "${SQLSERVER_PORT:-1433}:1433"
+      - "127.0.0.1:${SQLSERVER_PORT:-1433}:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
     healthcheck:
@@ -17,25 +19,63 @@ services:
       retries: 10
       start_period: 20s
 
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: flowforge-api
+  sqlserver-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: flowforge-sqlserver-init
+    restart: "no"
+    networks:
+      - flowforge-net
     depends_on:
       sqlserver:
         condition: service_healthy
     environment:
+      SA_PASSWORD: "${SA_PASSWORD:?Set SA_PASSWORD in .env}"
+      DB_APP_USER: "${DB_APP_USER:-flowforge_app}"
+      DB_APP_PASSWORD: "${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env}"
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        # Escape SQL string literals (') and bracketed identifiers (]) safely so passwords containing $, ', ", or ] work.
+        sql_user_lit="$${DB_APP_USER//\'/\'\'}"
+        sql_user_id="$${DB_APP_USER//]/]]}"
+        sql_pass_lit="$${DB_APP_PASSWORD//\'/\'\'}"
+        sql_script="IF DB_ID(N'FlowForgeDb') IS NULL CREATE DATABASE [FlowForgeDb];
+        IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'$${sql_user_lit}')
+          CREATE LOGIN [$${sql_user_id}] WITH PASSWORD = N'$${sql_pass_lit}', CHECK_POLICY = ON;
+        ELSE
+          ALTER LOGIN [$${sql_user_id}] WITH PASSWORD = N'$${sql_pass_lit}', CHECK_POLICY = ON;
+        GO
+        USE [FlowForgeDb];
+        IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'$${sql_user_lit}')
+          CREATE USER [$${sql_user_id}] FOR LOGIN [$${sql_user_id}];
+        ALTER ROLE [db_owner] ADD MEMBER [$${sql_user_id}];
+        GO"
+        printf '%s\n' "$$sql_script" | /opt/mssql-tools18/bin/sqlcmd -S sqlserver,1433 -U sa -P "$$SA_PASSWORD" -C -b -i /dev/stdin
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: flowforge-api
+    networks:
+      - flowforge-net
+    depends_on:
+      sqlserver-init:
+        condition: service_completed_successfully
+    environment:
       ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT:-Production}"
       Database__AutoMigrate: "true"
-      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=FlowForgeDb;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True;"
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=FlowForgeDb;User Id=${DB_APP_USER:-flowforge_app};Password=${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env};TrustServerCertificate=True;"
       Jwt__Key: "${JWT_KEY:?Set JWT_KEY (>= 32 chars) in .env}"
       Jwt__Issuer: "${JWT_ISSUER:-FlowForge}"
       Jwt__Audience: "${JWT_AUDIENCE:-FlowForge}"
       Jwt__ExpirationMinutes: "${JWT_EXPIRATION_MINUTES:-60}"
+      Cors__AllowedOrigins__0: "${CORS_ALLOWED_ORIGIN:-http://localhost:5173}"
+      ForwardedHeaders__KnownProxies__0: "172.28.0.10"
       SeedAdmin__Email: "${SEED_ADMIN_EMAIL:-admin@flowforge.local}"
       SeedAdmin__Password: "${SEED_ADMIN_PASSWORD:-}"
-      DataProtection__KeyDirectory: "/app/keys"
       Smtp__Host: "${SMTP_HOST:-}"
       Smtp__Port: "${SMTP_PORT:-587}"
       Smtp__UseSsl: "${SMTP_USE_SSL:-true}"
@@ -43,10 +83,30 @@ services:
       Smtp__Username: "${SMTP_USERNAME:-}"
       Smtp__Password: "${SMTP_PASSWORD:-}"
     ports:
-      - "${API_PORT:-8080}:8080"
-    volumes:
-      - dataprotection-keys:/app/keys
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
+    container_name: flowforge-frontend
+    networks:
+      flowforge-net:
+        ipv4_address: 172.28.0.10
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+
+networks:
+  flowforge-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
 
 volumes:
   sqlserver-data:
-  dataprotection-keys:

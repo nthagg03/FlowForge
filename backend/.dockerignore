@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+FlowForge.Tests/
+*.user
+*.suo
+*.log
+FlowForge/FlowForge.http

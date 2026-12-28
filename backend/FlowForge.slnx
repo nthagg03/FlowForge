@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="FlowForge/FlowForge.csproj" />
+  <Project Path="FlowForge.Tests/FlowForge.Tests.csproj" />
+</Solution>

@@ -8,8 +8,24 @@ on:
 
 jobs:
   build-and-test:
-    name: Build & Test (.NET 10)
+    name: Build & Test (.NET 10 + SQL Server + Hangfire)
     runs-on: ubuntu-latest
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "CiSqlPassword!2026"
+          MSSQL_PID: "Express"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CiSqlPassword!2026' -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 20s
 
     steps:
       - name: Checkout
@@ -21,22 +37,62 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Restore dependencies
-        run: dotnet restore FlowForge.slnx
+        run: dotnet restore backend/FlowForge.slnx
 
       - name: Build (Release)
-        run: dotnet build FlowForge.slnx -c Release --no-restore
+        run: dotnet build backend/FlowForge.slnx -c Release --no-restore
 
-      - name: Run Unit & Integration Tests
-        run: dotnet test FlowForge.slnx -c Release --no-build --verbosity normal
+      - name: Run Unit & Real SQL Server/Hangfire Integration Tests
+        env:
+          FLOWFORGE_SQLSERVER_TEST_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=CiSqlPassword!2026;TrustServerCertificate=True;"
+        run: dotnet test backend/FlowForge.slnx -c Release --no-build --verbosity normal
 
-  docker-build:
-    name: Docker Image Build
+  frontend-build:
+    name: Frontend Build (React + TypeScript + Vite)
     runs-on: ubuntu-latest
-    needs: build-and-test
+
+    defaults:
+      run:
+        working-directory: frontend
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build Docker image
-        run: docker build -t flowforge:ci .
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build production bundle
+        run: npm run build
+
+  docker-build:
+    name: Docker Image Build
+    runs-on: ubuntu-latest
+    needs: [build-and-test, frontend-build]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose config
+        env:
+          SA_PASSWORD: "CiSqlPassword!2026"
+          DB_APP_PASSWORD: "CiAppPassword!2026"
+          JWT_KEY: "Ci-Docker-Compose-Check-Key-At-Least-32-Chars!"
+        run: docker compose config --quiet
+
+      - name: Build backend Docker image
+        run: docker build -t flowforge-api:ci ./backend
+
+      - name: Build frontend Docker image
+        run: docker build -t flowforge-frontend:ci ./frontend
