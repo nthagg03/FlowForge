@@ -78,14 +78,74 @@ public class Phase9DataFlowTests
     [InlineData(ActionType.CallApi, """{"url":"{{steps.1.output.nextUrl}}","method":"GET"}""", true)]
     [InlineData(ActionType.CallApi, """{"url":"https://api.example.com/{{steps.1.output.id}}","method":"GET"}""", true)]
     [InlineData(ActionType.CallApi, """{"url":"https://api.example.com/{{unclosed","method":"GET"}""", false)]
+    [InlineData(ActionType.CallApi, """{"url":"https://api.example.com/users","method":"POST","body":"{\"user\":{\"name\":\"a\"}}"}""", true)]
+    [InlineData(ActionType.CallApi, """{"url":"https://api.example.com/users","method":"POST","body":"{\"user\":{\"name\":\"{{steps.1.output.name}}\"}}"}""", true)]
     [InlineData(ActionType.SendEmail, """{"to":"{{steps.1.output.email}}","subject":"Hi","body":"Body"}""", true)]
     [InlineData(ActionType.SendEmail, """{"to":"not-an-email","subject":"Hi","body":"Body"}""", false)]
     [InlineData(ActionType.WriteLog, """{"message":"plain literal message"}""", true)]
+    [InlineData(ActionType.WriteLog, """{"message":"literal closing braces }}"}""", true)]
+    [InlineData(ActionType.WriteLog, """{"message":"escaped \\{{not.an.expr}}"}""", true)]
     [InlineData(ActionType.WriteLog, """{"message":"bad {{foo}}"}""", false)]
     public void ConfigurationJsonValidator_ValidatesExpressionSyntax(ActionType type, string json, bool expected)
     {
         var actual = ConfigurationJsonValidator.TryValidateStep(type, json, out _);
         Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void ExpressionResolver_AllowsNestedJsonClosingBracesAndEscapedOpenBraces()
+    {
+        var context = new WorkflowExecutionContext();
+        context.RecordStepOutput(1, """{"name":"alice"}""");
+
+        var nestedOk = ExecutionExpressionResolver.TryResolveStepConfig(
+            ActionType.CallApi,
+            """{"url":"https://api.example.com/users","method":"POST","body":"{\"user\":{\"name\":\"{{steps.1.output.name}}\"}}"}""",
+            currentStepNumber: 2,
+            context,
+            out var nestedResolved,
+            out var nestedError);
+        Assert.True(nestedOk, nestedError);
+        var resolvedDoc = System.Text.Json.JsonDocument.Parse(nestedResolved);
+        var resolvedBody = resolvedDoc.RootElement.GetProperty("body").GetString();
+        Assert.Equal("{\"user\":{\"name\":\"alice\"}}", resolvedBody);
+
+        var escapedOk = ExecutionExpressionResolver.TryResolveStepConfig(
+            ActionType.WriteLog,
+            """{"message":"literal \\{{steps.1.output.name}} and }}"}""",
+            currentStepNumber: 2,
+            context,
+            out var escapedResolved,
+            out var escapedError);
+        Assert.True(escapedOk, escapedError);
+        Assert.Contains("literal {{steps.1.output.name}} and }}", escapedResolved);
+    }
+
+    [Fact]
+    public void ExpressionResolver_RejectsCrLfHeaderInjectionInSendEmailSubjectOrTo()
+    {
+        var context = new WorkflowExecutionContext();
+        context.RecordStepOutput(1, "{\"injected\":\"hello\\r\\nBcc: evil@example.com\"}");
+
+        var subjectOk = ExecutionExpressionResolver.TryResolveStepConfig(
+            ActionType.SendEmail,
+            """{"to":"ops@example.com","subject":"{{steps.1.output.injected}}","body":"Body"}""",
+            currentStepNumber: 2,
+            context,
+            out _,
+            out var subjectError);
+        Assert.False(subjectOk);
+        Assert.Contains("subject", subjectError, StringComparison.OrdinalIgnoreCase);
+
+        var toOk = ExecutionExpressionResolver.TryResolveStepConfig(
+            ActionType.SendEmail,
+            """{"to":"{{steps.1.output.injected}}","subject":"Hi","body":"Body"}""",
+            currentStepNumber: 2,
+            context,
+            out _,
+            out var toError);
+        Assert.False(toOk);
+        Assert.Contains("recipient", toError, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

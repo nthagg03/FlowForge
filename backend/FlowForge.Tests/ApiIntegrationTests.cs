@@ -10,6 +10,7 @@ using FlowForge.Services.Security;
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -500,6 +501,57 @@ public class ApiIntegrationTests
         using var wh3 = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/1");
         wh3.Headers.Add("X-Webhook-Secret", "wrong");
         Assert.Equal(HttpStatusCode.TooManyRequests, (await client.SendAsync(wh3)).StatusCode);
+    }
+
+    [Fact]
+    public async Task RateLimiting_WithTrustedForwardedProxy_IsolatesBucketsByClientIp()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory(
+            "Production",
+            smtp.Port,
+            extraSettings: new Dictionary<string, string>
+            {
+                ["RateLimiting:AuthPermitLimit"] = "2",
+                ["ForwardedHeaders:KnownProxies:0"] = "172.28.0.10"
+            },
+            extraServices: services =>
+            {
+                // Simulate requests arriving from the trusted Nginx container IP.
+                services.AddSingleton<IStartupFilter>(new FakeRemoteIpStartupFilter(IPAddress.Parse("172.28.0.10")));
+            });
+        using var client = factory.CreateClient();
+
+        async Task<HttpStatusCode> LoginFromAsync(string clientIp)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
+            {
+                Content = JsonContent.Create(new { email = "a@b.com", password = "bad" })
+            };
+            req.Headers.Add("X-Forwarded-For", clientIp);
+            return (await client.SendAsync(req)).StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await LoginFromAsync("203.0.113.10"));
+        Assert.Equal(HttpStatusCode.Unauthorized, await LoginFromAsync("203.0.113.10"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, await LoginFromAsync("203.0.113.10"));
+
+        // Different client IP behind the same Nginx proxy must still have its own bucket.
+        Assert.Equal(HttpStatusCode.Unauthorized, await LoginFromAsync("203.0.113.20"));
+    }
+
+    private sealed class FakeRemoteIpStartupFilter(IPAddress remoteIp) : IStartupFilter
+    {
+        public Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> Configure(
+            Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (ctx, nextMiddleware) =>
+            {
+                ctx.Connection.RemoteIpAddress = remoteIp;
+                await nextMiddleware();
+            });
+            next(app);
+        };
     }
 
     [Fact]

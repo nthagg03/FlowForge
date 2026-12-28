@@ -67,10 +67,11 @@ if (!string.IsNullOrWhiteSpace(builder.Configuration["SeedAdmin:Email"]))
 
 // Forwarded headers for accurate client IP rate limiting when deployed behind a reverse proxy.
 var knownProxyValues = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+var knownNetworkValues = builder.Configuration.GetSection("ForwardedHeaders:KnownIPNetworks").Get<string[]>() ?? [];
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    if (knownProxyValues.Length > 0)
+    if (knownProxyValues.Length > 0 || knownNetworkValues.Length > 0)
     {
         options.KnownIPNetworks.Clear();
         options.KnownProxies.Clear();
@@ -79,6 +80,14 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
             if (IPAddress.TryParse(rawIp, out var proxyIp))
             {
                 options.KnownProxies.Add(proxyIp);
+            }
+        }
+
+        foreach (var rawCidr in knownNetworkValues)
+        {
+            if (System.Net.IPNetwork.TryParse(rawCidr, out var network))
+            {
+                options.KnownIPNetworks.Add(network);
             }
         }
     }

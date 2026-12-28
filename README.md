@@ -8,7 +8,7 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
 - **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers with overlap protection) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with server-generated 256-bit secrets hashed with SHA-256).
 - **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, per-IP rate limiting on `/api/auth/*` and `/api/webhooks/*`, JWT Bearer authentication with BCrypt password hashing & refresh-token reuse revocation, and per-user ownership authorization (`User` vs `Admin`).
-- **Automated Verification & Packaging**: 129 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout & reuse revocation, per-IP rate limiting, Phase 9 expression data flow & encrypted snapshot concurrency, and execution retention cleanup), fullstack Docker Compose (Nginx frontend + .NET API + SQL Server with least-privilege login), and GitHub Actions CI with a SQL Server 2022 service container.
+- **Automated Verification & Packaging**: 137 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout & reuse revocation, per-IP rate limiting with `ForwardedHeaders`, Phase 9 expression data flow & encrypted snapshot concurrency, and daily execution retention cleanup), fullstack Docker Compose (Nginx frontend + .NET API + SQL Server with least-privilege login), and GitHub Actions CI with a SQL Server 2022 service container.
 
 ---
 
@@ -169,7 +169,7 @@ sequenceDiagram
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
 - **Rate Limiting & Reverse Proxy**:
   - Per-IP fixed-window rate limiting (`AddRateLimiter`) protects `/api/auth/*` (`20 req/min` default, configurable via `RateLimiting:AuthPermitLimit`) and `/api/webhooks/*` (`60 req/min` default, configurable via `RateLimiting:WebhookPermitLimit`), returning RFC 9457 `429 Too Many Requests` with `Retry-After`.
-  - `UseForwardedHeaders()` runs before `UseRateLimiter()`. When deployed behind Nginx or a load balancer, set `ForwardedHeaders__KnownProxies__0` (and `__1`, etc.) to your proxy IP(s); otherwise all clients share the proxy's `RemoteIpAddress` rate-limit bucket.
+  - `UseForwardedHeaders()` runs before `UseRateLimiter()` and supports both `ForwardedHeaders:KnownProxies` (IPs) and `ForwardedHeaders:KnownIPNetworks` (CIDRs). In Docker Compose, `frontend` (Nginx) uses static IP `172.28.0.10` on `flowforge-net` and `api` sets `ForwardedHeaders__KnownProxies__0=172.28.0.10` so each real client IP gets its own rate-limit bucket. When deploying behind an external Nginx/load balancer, configure that proxy's IP/CIDR as well.
 - **Real SMTP Delivery (`SendEmailActionHandler`)**:
   - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
   - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries explicit transient 4xx SMTP rejections and TCP connect failures (`SocketException`), while **not** auto-retrying uncertain timeouts or mid-stream I/O drops to prevent duplicate email delivery.
@@ -202,15 +202,15 @@ sequenceDiagram
 
 ### 7. Data Flow & Execution Consistency (Phase 9)
 - **Structured Step Outputs**: Every step stores both human-readable `Output` (max 2000 chars) and bounded `OutputJson` (max 4000 chars): `WriteLog` (`{ logged, message }`), `CallApi` (`{ statusCode, reasonPhrase, body }` without request/response headers or request body), and `SendEmail` (`{ sent, to, messageId }`).
-- **Expression Resolution**: Downstream steps reference succeeded prior steps via `{{steps.<N>.output(.path)?}}` (including shorthand `{{steps.1.output.exchangeRate}}` for JSON `CallApi` bodies) across `WriteLog.message`, `CallApi.url`/`headers`/`body`, and `SendEmail.to`/`subject`/`body`. Isolated per execution via `WorkflowExecutionContext`; blocks future/failed/null references and still enforces full URL + connection-time SSRF validation **after** resolution.
+- **Expression Resolution**: Downstream steps reference succeeded prior steps via `{{steps.<N>.output(.path)?}}` (including shorthand `{{steps.1.output.exchangeRate}}` for JSON `CallApi` bodies) across `WriteLog.message`, `CallApi.url`/`headers`/`body`, and `SendEmail.to`/`subject`/`body`. Standalone `}}` (such as nested JSON `{"user":{"name":"a"}}`) is treated as plain text; prefix with a backslash (`\{{...}}`) to emit a literal `{{`. Isolated per execution via `WorkflowExecutionContext`; blocks future/failed/null references, validates resolved length and CR/LF bounds for both `CallApi` and `SendEmail`, and enforces full URL + connection-time SSRF validation **after** resolution.
 - **Encrypted Execution Snapshots**: On execution start, `WorkflowExecutor` captures and encrypts an immutable snapshot (`StepsSnapshotJson` + `WorkflowNameSnapshot`). Mid-run workflow edits/reorders never alter an in-flight execution, and `ExecutionDetailDto.SnapshotSteps` returns redacted configs.
 - **Concurrency & Shutdown Distinction**: Filtered unique index `IX_WorkflowExecutions_WorkflowId_ActiveRunning` (`WHERE [Status] = 0`) enforces at most one active `Running` execution per workflow across multiple workers (`409 Conflict` for manual runs; clean skip for schedule/webhook). `FailureReason` distinguishes user cancellation (`Cancelled`), graceful `ApplicationStopping` shutdown (`Failed`), timeout (`Failed`), and worker crash recovery (`AutomationStartupService`).
 
 ### 8. Observability & Operations (Phase 10)
 - **Correlation IDs & Structured Logging**: Every HTTP request echoes/generates `X-Correlation-ID` in a logging scope; `WorkflowExecutor` scopes `ExecutionId`, `WorkflowId`, and `TriggerType` around start, retry, step completion, and finalization logs without logging secrets.
 - **Database Health Check**: `GET /health` runs `DatabaseHealthCheck` (`CanConnectAsync`) so orchestrators detect SQL Server outages instead of reporting process liveness only.
-- **Execution Log Retention**: `AutomationStartupService` prunes completed executions older than `Retention:ExecutionLogDays` (default `30` days; set `0` to disable) while preserving `Running` records.
-- **Production Frontend Proxy & Security Headers**: `frontend/nginx.conf` serves the SPA, proxies `/api/` and `/health` same-origin to `api:8080` with forwarded IP headers, and sets `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`.
+- **Execution Log Retention**: `AutomationStartupService` prunes completed executions older than `Retention:ExecutionLogDays` (default `30` days; set `0` to disable) on startup AND registers the daily Hangfire recurring job `system-execution-retention` (`0 3 * * *` UTC) so long-running servers keep tables bounded without affecting `Running` records.
+- **Production Frontend Proxy & Security Headers**: `frontend/nginx.conf` disables version disclosure (`server_tokens off`), caches immutable `/assets/` (`Cache-Control: public, immutable`), proxies `/api/` and `/health` same-origin to `api:8080` with forwarded IP headers, and sets `Content-Security-Policy` (note: `style-src 'unsafe-inline'` is an intentional trade-off for React/inline styles), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`. In production, terminate TLS (HTTPS) with `Strict-Transport-Security` (HSTS) in front of Nginx.
 
 ---
 
@@ -284,7 +284,7 @@ cp .env.example .env
 ```bash
 docker compose up --build
 ```
-3. Open the app at `http://localhost:3000` (API at `http://localhost:8080`, SQL Server bound to `127.0.0.1:1433`). Verify health:
+3. Open the app at `http://localhost:3000` (API bound strictly to `127.0.0.1:8080`, SQL Server bound to `127.0.0.1:1433`). Verify health:
 ```bash
 curl http://localhost:3000/health
 ```
@@ -360,7 +360,7 @@ Open and run requests in `backend/FlowForge/FlowForge.http` using Visual Studio,
 
 ### CI/CD
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main` with a SQL Server 2022 service container:
-1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 129 unit, HTTP integration, and real SQL Server + Hangfire tests).
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 137 unit, HTTP integration, and real SQL Server + Hangfire tests).
 2. `npm ci`, `npm run lint`, and `npm run build` in `frontend/` (oxlint + TypeScript + Vite production bundle).
 3. `docker compose config --quiet` and Docker image builds for both `backend/` and `frontend/`.
 
@@ -370,4 +370,4 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs aut
 - Built **FlowForge**, a fullstack modular-monolith workflow automation platform with ASP.NET Core (.NET 10), EF Core, SQL Server, Hangfire, and React/TypeScript (8 screens including a 3-pane sequential Workflow Studio and live execution monitoring).
 - Designed a resilient execution engine supporting structured step outputs, isolated `{{steps.<N>.output...}}` expression resolution, encrypted execution snapshots, idempotency-aware retries, real MailKit SMTP delivery, user cancellation, and crash/shutdown recovery.
 - Implemented layered security: connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback`), ASP.NET Core Data Protection encryption at rest, JWT auth with BCrypt + refresh-token reuse revocation, server-generated SHA-256 webhook secrets (`FixedTimeEquals`), uniform `401` anti-enumeration, and per-IP rate limiting with `ForwardedHeaders`.
-- Automated quality & packaging with 129 xUnit/Moq unit and real SQL Server + Hangfire integration tests, multi-stage Docker images (API + Nginx frontend with CSP headers and least-privilege SQL login), and GitHub Actions CI.
+- Automated quality & packaging with 137 xUnit/Moq unit and real SQL Server + Hangfire integration tests, multi-stage Docker images (API + Nginx frontend with CSP headers and least-privilege SQL login), and GitHub Actions CI.

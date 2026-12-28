@@ -13,6 +13,8 @@ public class WorkflowJobRunner : IWorkflowJobRunner
     private readonly IExecutionRepository _executionRepository;
     private readonly IWorkflowExecutor _workflowExecutor;
     private readonly IRecurringJobManager _recurringJobManager;
+    private readonly IConfiguration _configuration;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<WorkflowJobRunner> _logger;
 
     public WorkflowJobRunner(
@@ -21,6 +23,8 @@ public class WorkflowJobRunner : IWorkflowJobRunner
         IExecutionRepository executionRepository,
         IWorkflowExecutor workflowExecutor,
         IRecurringJobManager recurringJobManager,
+        IConfiguration configuration,
+        TimeProvider timeProvider,
         ILogger<WorkflowJobRunner> logger)
     {
         _triggerRepository = triggerRepository;
@@ -28,6 +32,8 @@ public class WorkflowJobRunner : IWorkflowJobRunner
         _executionRepository = executionRepository;
         _workflowExecutor = workflowExecutor;
         _recurringJobManager = recurringJobManager;
+        _configuration = configuration;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -107,6 +113,26 @@ public class WorkflowJobRunner : IWorkflowJobRunner
             _logger.LogWarning(
                 "Skipped concurrent webhook execution for workflow {WorkflowId}: an execution is already Running.",
                 workflowId);
+        }
+    }
+
+    [AutomaticRetry(Attempts = 0)]
+    public async Task PruneOldExecutionsAsync()
+    {
+        var retentionDays = _configuration.GetValue("Retention:ExecutionLogDays", 30);
+        if (retentionDays <= 0)
+        {
+            return;
+        }
+
+        var cutoff = _timeProvider.GetUtcNow().UtcDateTime.AddDays(-retentionDays);
+        var prunedCount = await _executionRepository.DeleteCompletedExecutionsOlderThanAsync(cutoff);
+        if (prunedCount > 0)
+        {
+            _logger.LogInformation(
+                "Daily retention pruned {Count} completed workflow execution(s) older than {RetentionDays} day(s).",
+                prunedCount,
+                retentionDays);
         }
     }
 }

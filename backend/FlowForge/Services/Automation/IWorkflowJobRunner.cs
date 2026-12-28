@@ -9,4 +9,7 @@ public interface IWorkflowJobRunner
 
     [AutomaticRetry(Attempts = 0)]
     Task RunWebhookWorkflowAsync(int workflowId);
+
+    [AutomaticRetry(Attempts = 0)]
+    Task PruneOldExecutionsAsync();
 }

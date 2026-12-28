@@ -11,6 +11,7 @@ using FlowForge.Services.ExecutionEngine;
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -296,11 +297,40 @@ public class AuthAndWebhookTests
             execRepo.Object,
             executor.Object,
             Mock.Of<IRecurringJobManager>(),
+            new ConfigurationBuilder().Build(),
+            TimeProvider.System,
             NullLogger<WorkflowJobRunner>.Instance);
 
         await sut.RunScheduledWorkflowAsync(5, 7);
 
         executor.Verify(e => e.ExecuteAsync(It.IsAny<int>(), It.IsAny<TriggerType>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task WorkflowJobRunner_PruneOldExecutionsAsync_CallsRepositoryWithConfiguredRetention()
+    {
+        var execRepo = new Mock<IExecutionRepository>();
+        execRepo.Setup(r => r.DeleteCompletedExecutionsOlderThanAsync(It.IsAny<DateTime>())).ReturnsAsync(3);
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Retention:ExecutionLogDays"] = "14" })
+            .Build();
+
+        var sut = new WorkflowJobRunner(
+            Mock.Of<ITriggerRepository>(),
+            Mock.Of<IWorkflowRepository>(),
+            execRepo.Object,
+            Mock.Of<IWorkflowExecutor>(),
+            Mock.Of<IRecurringJobManager>(),
+            config,
+            TimeProvider.System,
+            NullLogger<WorkflowJobRunner>.Instance);
+
+        await sut.PruneOldExecutionsAsync();
+
+        execRepo.Verify(r => r.DeleteCompletedExecutionsOlderThanAsync(
+            It.Is<DateTime>(dt => dt < DateTime.UtcNow.AddDays(-13) && dt > DateTime.UtcNow.AddDays(-15))),
+            Times.Once);
     }
 
     private static Trigger CreateWebhookTrigger(WorkflowStatus status)

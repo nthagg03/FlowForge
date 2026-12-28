@@ -38,11 +38,15 @@ public sealed class WorkflowExecutionContext
 
 public static partial class ExecutionExpressionResolver
 {
+    private const int MaxEmailToLength = 320;
+    private const int MaxEmailSubjectLength = 998;
+
     [GeneratedRegex(@"^steps\.([1-9]\d*)\.output(?:\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*))?$", RegexOptions.CultureInvariant)]
     private static partial Regex ExpressionPattern();
 
+    // Only '{{' introduces an expression or '\{{' escape; standalone '}}' (e.g. nested JSON) is plain text.
     public static bool ContainsExpression(string value) =>
-        value.Contains("{{", StringComparison.Ordinal) || value.Contains("}}", StringComparison.Ordinal);
+        value.Contains("{{", StringComparison.Ordinal);
 
     public static bool TryValidateSyntax(string value, out string errorMessage)
     {
@@ -50,22 +54,16 @@ public static partial class ExecutionExpressionResolver
         while (cursor < value.Length)
         {
             var openIdx = value.IndexOf("{{", cursor, StringComparison.Ordinal);
-            var strayCloseIdx = value.IndexOf("}}", cursor, StringComparison.Ordinal);
-
             if (openIdx < 0)
             {
-                if (strayCloseIdx >= 0)
-                {
-                    errorMessage = "Unmatched '}}' in expression template.";
-                    return false;
-                }
                 break;
             }
 
-            if (strayCloseIdx >= 0 && strayCloseIdx < openIdx)
+            // Escaped literal '\{{'
+            if (openIdx > 0 && value[openIdx - 1] == '\\')
             {
-                errorMessage = "Unmatched '}}' in expression template.";
-                return false;
+                cursor = openIdx + 2;
+                continue;
             }
 
             var closeIdx = value.IndexOf("}}", openIdx + 2, StringComparison.Ordinal);
@@ -145,6 +143,11 @@ public static partial class ExecutionExpressionResolver
                 if (!TryResolveObjectField(obj, "to", currentStepNumber, context, ref changed, out errorMessage) ||
                     !TryResolveObjectField(obj, "subject", currentStepNumber, context, ref changed, out errorMessage) ||
                     !TryResolveObjectField(obj, "body", currentStepNumber, context, ref changed, out errorMessage))
+                {
+                    return false;
+                }
+
+                if (changed && !ValidateResolvedSendEmailBounds(obj, out errorMessage))
                 {
                     return false;
                 }
@@ -235,26 +238,19 @@ public static partial class ExecutionExpressionResolver
         while (cursor < template.Length)
         {
             var openIdx = template.IndexOf("{{", cursor, StringComparison.Ordinal);
-            var strayCloseIdx = template.IndexOf("}}", cursor, StringComparison.Ordinal);
-
             if (openIdx < 0)
             {
-                if (strayCloseIdx >= 0)
-                {
-                    resolved = string.Empty;
-                    errorMessage = "Unmatched '}}' in expression template.";
-                    return false;
-                }
-
                 sb.Append(template, cursor, template.Length - cursor);
                 break;
             }
 
-            if (strayCloseIdx >= 0 && strayCloseIdx < openIdx)
+            // Escaped literal '\{{' -> emit '{{' without the backslash.
+            if (openIdx > 0 && template[openIdx - 1] == '\\')
             {
-                resolved = string.Empty;
-                errorMessage = "Unmatched '}}' in expression template.";
-                return false;
+                sb.Append(template, cursor, openIdx - 1 - cursor);
+                sb.Append("{{");
+                cursor = openIdx + 2;
+                continue;
             }
 
             sb.Append(template, cursor, openIdx - cursor);
@@ -442,6 +438,45 @@ public static partial class ExecutionExpressionResolver
                         return false;
                     }
                 }
+            }
+        }
+
+        errorMessage = string.Empty;
+        return true;
+    }
+
+    private static bool ValidateResolvedSendEmailBounds(JsonObject obj, out string errorMessage)
+    {
+        var toKey = obj.Select(kvp => kvp.Key)
+            .FirstOrDefault(k => string.Equals(k, "to", StringComparison.OrdinalIgnoreCase));
+        if (toKey is not null && obj[toKey] is JsonValue toVal && toVal.TryGetValue<string>(out var to))
+        {
+            if (string.IsNullOrWhiteSpace(to) || to.Length > MaxEmailToLength || to.Contains('\r') || to.Contains('\n'))
+            {
+                errorMessage = "Resolved recipient email address is invalid or exceeds the maximum allowed length.";
+                return false;
+            }
+        }
+
+        var subjectKey = obj.Select(kvp => kvp.Key)
+            .FirstOrDefault(k => string.Equals(k, "subject", StringComparison.OrdinalIgnoreCase));
+        if (subjectKey is not null && obj[subjectKey] is JsonValue subjectVal && subjectVal.TryGetValue<string>(out var subject))
+        {
+            if (string.IsNullOrWhiteSpace(subject) || subject.Length > MaxEmailSubjectLength || subject.Contains('\r') || subject.Contains('\n'))
+            {
+                errorMessage = "Resolved email subject is invalid or exceeds the maximum allowed length.";
+                return false;
+            }
+        }
+
+        var bodyKey = obj.Select(kvp => kvp.Key)
+            .FirstOrDefault(k => string.Equals(k, "body", StringComparison.OrdinalIgnoreCase));
+        if (bodyKey is not null && obj[bodyKey] is JsonValue bodyVal && bodyVal.TryGetValue<string>(out var body))
+        {
+            if (Encoding.UTF8.GetByteCount(body) > ConfigurationJsonValidator.MaxCallApiBodyBytes)
+            {
+                errorMessage = $"Resolved email body exceeds {ConfigurationJsonValidator.MaxCallApiBodyBytes} bytes.";
+                return false;
             }
         }
 

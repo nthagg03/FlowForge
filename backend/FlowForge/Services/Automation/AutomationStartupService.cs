@@ -3,6 +3,7 @@ using FlowForge.Models.Entities;
 using FlowForge.Models.Enums;
 using FlowForge.Repositories.Interfaces;
 using FlowForge.Services.Security;
+using Hangfire;
 using Microsoft.EntityFrameworkCore;
 
 namespace FlowForge.Services.Automation;
@@ -16,6 +17,8 @@ namespace FlowForge.Services.Automation;
 /// </summary>
 public class AutomationStartupService : IHostedService
 {
+    public const string RetentionJobId = "system-execution-retention";
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
@@ -69,6 +72,23 @@ public class AutomationStartupService : IHostedService
                     "Pruned {Count} completed workflow execution(s) older than {RetentionDays} day(s).",
                     prunedCount,
                     retentionDays);
+            }
+        }
+
+        var recurringJobManager = scope.ServiceProvider.GetService<IRecurringJobManager>();
+        if (recurringJobManager is not null)
+        {
+            if (retentionDays > 0)
+            {
+                recurringJobManager.AddOrUpdate<IWorkflowJobRunner>(
+                    RetentionJobId,
+                    runner => runner.PruneOldExecutionsAsync(),
+                    "0 3 * * *",
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc });
+            }
+            else
+            {
+                recurringJobManager.RemoveIfExists(RetentionJobId);
             }
         }
 
