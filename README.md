@@ -158,11 +158,14 @@ sequenceDiagram
 
 ### 4. Automation (Hangfire Background Jobs, Webhooks & SMTP)
 - **Webhook Triggers (`POST /api/webhooks/{triggerId}`)**:
-  - When creating or updating a Webhook trigger, the server generates a cryptographically random 32-byte URL-safe secret, returns it **once** in `webhookSecret`, and stores only its SHA-256 hash (`secretSha256`).
+  - When creating a Webhook trigger (or changing a trigger from another type to `Webhook`), the server generates a cryptographically random 32-byte URL-safe secret, returns it **once** in `webhookSecret`, and stores only its SHA-256 hash (`secretSha256`).
+  - Regular `PUT /api/workflows/{workflowId}/triggers/{id}` updates on an existing Webhook trigger **preserve** the current secret; use `POST /api/workflows/{workflowId}/triggers/{id}/rotate-secret` to explicitly rotate it and invalidate the old secret.
   - Public endpoint authenticated via the `X-Webhook-Secret` header using `CryptographicOperations.FixedTimeEquals`. Returns the same `401 Unauthorized` response (`"Invalid webhook request."`) for missing secrets, nonexistent triggers, non-webhook triggers, and mismatched secrets to prevent trigger enumeration.
+  - Legacy fallback support for pre-SHA256 BCrypt (`secretHash`) and plaintext (`secret`) rows remains temporarily in `WebhookService` for migration compatibility (scheduled for removal after migration completes, target `2027-03-31`).
   - Only triggers workflows in `Active` status with at least one step (`409 Conflict` / `400 Bad Request` otherwise); enqueues execution in Hangfire and returns `202 Accepted` without blocking the caller.
-- **Rate Limiting**:
+- **Rate Limiting & Reverse Proxy**:
   - Per-IP fixed-window rate limiting (`AddRateLimiter`) protects `/api/auth/*` (`20 req/min` default, configurable via `RateLimiting:AuthPermitLimit`) and `/api/webhooks/*` (`60 req/min` default, configurable via `RateLimiting:WebhookPermitLimit`), returning RFC 9457 `429 Too Many Requests` with `Retry-After`.
+  - `UseForwardedHeaders()` runs before `UseRateLimiter()`. When deployed behind Nginx or a load balancer, set `ForwardedHeaders__KnownProxies__0` (and `__1`, etc.) to your proxy IP(s); otherwise all clients share the proxy's `RemoteIpAddress` rate-limit bucket.
 - **Real SMTP Delivery (`SendEmailActionHandler`)**:
   - Sends real emails over SMTP using **MailKit** (`MailKitEmailSender`), configured via `Smtp:Host`, `Smtp:Port`, `Smtp:UseSsl`, `Smtp:From`, `Smtp:Username`, `Smtp:Password`, and `Smtp:TimeoutSeconds`.
   - Fails explicitly (non-retryable) when SMTP is not configured or credentials fail; retries explicit transient 4xx SMTP rejections and TCP connect failures (`SocketException`), while **not** auto-retrying uncertain timeouts or mid-stream I/O drops to prevent duplicate email delivery.
@@ -188,9 +191,10 @@ sequenceDiagram
 
 ### 6. Secret & Configuration Protection
 - **Encrypted `Step.ConfigJson` at Rest**: `StepService` encrypts `ConfigJson` using ASP.NET Core Data Protection (`enc:v1:...`) before persisting to SQL Server; Data Protection keys are persisted durably in SQL Server (`DataProtectionKeys` table via `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`) so encrypted data survives restarts and server moves. **Threat-model note**: because `DataProtectionKeys` is stored in the same SQL Server database as the encrypted `Step.ConfigJson` column, this encryption primarily mitigates accidental column/log/API exposure rather than full database compromise; production deployments should additionally protect keys with an X.509 certificate or external KMS (e.g., Azure Key Vault / AWS KMS). `WorkflowExecutor` decrypts at runtime; `StepsController` masks `CallApi` header values, request bodies, and sensitive URL query parameters (`key`, `token`, `secret`, `password`, `auth`, `sig`) as `***` in responses.
-- **JWT Signing Key Guard & Refresh Token Reuse Detection**: The API refuses to start if `Jwt:Key` is shorter than 32 bytes or starts with the placeholder `ChangeMe`. Replaying a revoked refresh token immediately revokes all active refresh tokens for that user. Login always verifies a BCrypt hash (using a dummy hash for unknown emails) to reduce email-enumeration timing leaks.
+- **JWT Signing Key, SeedAdmin Guard & Refresh Token Reuse Detection**: The API refuses to start if `Jwt:Key` is shorter than 32 bytes or starts with `ChangeMe`, or if `SeedAdmin:Password` (when `SeedAdmin:Email` and `SeedAdmin:Password` are configured) is shorter than 12 characters or starts with `ChangeMe`. Replaying a revoked refresh token immediately revokes all active refresh tokens for that user. Login always verifies a BCrypt hash (using a dummy hash for unknown emails) to reduce email-enumeration timing leaks.
 - **SHA-256 Webhook Secrets & Legacy Migration**: `TriggerService` generates 32-byte random Webhook secrets returned once and stores only their SHA-256 hash (`secretSha256`), redacting them as `{"secret":"***"}` in GET responses. `AutomationStartupService` safely migrates any legacy plaintext `Step.ConfigJson` or Webhook `secret` rows in place on startup (idempotent).
-- **Secrets Management**: `Jwt:Key`, `DB_APP_PASSWORD`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control. In Docker Compose, SQL Server binds only to `127.0.0.1:1433` and the API connects using a dedicated least-privilege `flowforge_app` login scoped to `FlowForgeDb` (not `sa`).
+- **Frontend Token Storage & Security Headers (Known Trade-offs)**: The React frontend currently stores access and refresh tokens in `localStorage` (no `dangerouslySetInnerHTML`/`eval`, low XSS surface); for higher-assurance production deployments, move the refresh token into an `HttpOnly; Secure; SameSite` cookie and serve `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and frame-protection headers from your reverse proxy/static host.
+- **Secrets Management & Docker DB Privilege**: `Jwt:Key`, `DB_APP_PASSWORD`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control. In Docker Compose, SQL Server binds only to `127.0.0.1:1433` and the API connects using a dedicated `flowforge_app` login scoped to `FlowForgeDb` (`db_owner` is granted on that single database so `Database:AutoMigrate=true` can apply EF Core migrations at startup; it has no `sysadmin`/`sa` privileges).
 
 ---
 
@@ -231,7 +235,8 @@ sequenceDiagram
 | `POST` | `/api/workflows/{workflowId}/triggers` | Add a trigger to a workflow (`0 = Schedule`, `1 = Webhook`, `2 = Manual`) |
 | `GET` | `/api/workflows/{workflowId}/triggers` | List all triggers for a workflow |
 | `GET` | `/api/workflows/{workflowId}/triggers/{id}` | Get trigger by ID |
-| `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration |
+| `PUT` | `/api/workflows/{workflowId}/triggers/{id}` | Update trigger type and configuration (preserves existing Webhook secret unless transitioning to Webhook) |
+| `POST` | `/api/workflows/{workflowId}/triggers/{id}/rotate-secret` | Explicitly rotate a Webhook trigger's 256-bit secret and return the new secret once |
 | `DELETE` | `/api/workflows/{workflowId}/triggers/{id}` | Delete trigger |
 
 ### Webhooks, Health & Dashboard

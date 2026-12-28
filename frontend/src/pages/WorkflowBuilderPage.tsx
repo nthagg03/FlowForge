@@ -285,7 +285,7 @@ export function WorkflowBuilderPage() {
         setRevealedWebhookSecret(
           updated.webhookSecret ? { triggerId: updated.id, secret: updated.webhookSecret } : null,
         );
-        notify(updated.webhookSecret ? 'Webhook secret rotated. Copy it now.' : 'Trigger updated.');
+        notify(updated.webhookSecret ? 'New webhook secret generated. Copy it now.' : 'Trigger updated.');
       } else {
         const created = await workflowApi.createTrigger(workflowId, payload);
         setTriggers((prev) => [...prev, created]);
@@ -297,6 +297,23 @@ export function WorkflowBuilderPage() {
       }
     } catch (err) {
       setInspectorError(err instanceof ApiError ? err.message : 'Failed to save trigger.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRotateWebhookSecret = async (triggerId: number) => {
+    setBusy(true);
+    setInspectorError(null);
+    try {
+      const updated = await workflowApi.rotateWebhookSecret(workflowId, triggerId);
+      setTriggers((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setRevealedWebhookSecret(
+        updated.webhookSecret ? { triggerId: updated.id, secret: updated.webhookSecret } : null,
+      );
+      notify('Webhook secret rotated. Copy it now.');
+    } catch (err) {
+      setInspectorError(err instanceof ApiError ? err.message : 'Failed to rotate webhook secret.');
     } finally {
       setBusy(false);
     }
@@ -762,6 +779,7 @@ export function WorkflowBuilderPage() {
               }
               onCopyWebhookUrl={(tid) => void copyWebhookUrl(tid)}
               onCopySecret={(secret) => void copyWebhookSecret(secret)}
+              onRotateSecret={() => void handleRotateWebhookSecret(editingTrigger.id)}
               busy={busy}
               serverError={inspectorError}
               onSave={(payload) => void handleSaveTrigger(payload)}

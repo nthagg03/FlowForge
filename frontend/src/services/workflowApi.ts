@@ -88,6 +88,11 @@ export const workflowApi = {
       body: payload,
     }),
 
+  rotateWebhookSecret: (workflowId: number, triggerId: number) =>
+    apiRequest<TriggerResponseDto>(`/api/workflows/${workflowId}/triggers/${triggerId}/rotate-secret`, {
+      method: 'POST',
+    }),
+
   deleteTrigger: (workflowId: number, triggerId: number) =>
     apiRequest<void>(`/api/workflows/${workflowId}/triggers/${triggerId}`, {
       method: 'DELETE',

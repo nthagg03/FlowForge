@@ -39,6 +39,25 @@ public class AuthAndWebhookTests
         JwtOptions.ValidateKey("a-strong-random-signing-key-with-at-least-32-bytes!");
     }
 
+    [Theory]
+    [InlineData("ChangeMe_Admin123!")]
+    [InlineData("changeme-anything-long")]
+    [InlineData("Short@1")]
+    public void AutomationStartupService_ValidateSeedAdminPassword_RejectsWeakOrPlaceholder(string password)
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            AutomationStartupService.ValidateSeedAdminPassword(password));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Admin@123456")]
+    public void AutomationStartupService_ValidateSeedAdminPassword_AllowsEmptyOrStrong(string? password)
+    {
+        AutomationStartupService.ValidateSeedAdminPassword(password);
+    }
+
     [Fact]
     public async Task AuthService_RegisterAsync_CreatesUserRoleWithNormalizedEmailAndBCryptHash()
     {

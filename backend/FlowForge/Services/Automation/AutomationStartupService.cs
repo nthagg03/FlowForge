@@ -68,6 +68,26 @@ public class AutomationStartupService : IHostedService
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    public static void ValidateSeedAdminPassword(string? password)
+    {
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            return;
+        }
+
+        if (password.Trim().StartsWith("ChangeMe", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "SeedAdmin:Password must not use a placeholder value starting with 'ChangeMe'.");
+        }
+
+        if (password.Length < 12)
+        {
+            throw new InvalidOperationException(
+                "SeedAdmin:Password must be at least 12 characters long.");
+        }
+    }
+
     private async Task SeedAdminIfConfiguredAsync(IServiceProvider serviceProvider)
     {
         var email = _configuration["SeedAdmin:Email"]?.Trim().ToLowerInvariant();
@@ -77,6 +97,8 @@ public class AutomationStartupService : IHostedService
         {
             return;
         }
+
+        ValidateSeedAdminPassword(password);
 
         var userRepository = serviceProvider.GetRequiredService<IUserRepository>();
         if (await userRepository.EmailExistsAsync(email))

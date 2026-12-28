@@ -1,4 +1,4 @@
-import { Copy, KeyRound, Trash2, X } from 'lucide-react';
+import { Copy, KeyRound, RefreshCw, Trash2, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { TriggerType, type TriggerResponseDto } from '../../types/api';
 
@@ -63,6 +63,7 @@ export function TriggerInspectorForm({
   revealedSecret,
   onCopyWebhookUrl,
   onCopySecret,
+  onRotateSecret,
   busy,
   serverError,
   onSave,
@@ -75,6 +76,7 @@ export function TriggerInspectorForm({
   revealedSecret?: string | null;
   onCopyWebhookUrl: (triggerId: number) => void;
   onCopySecret?: (secret: string) => void;
+  onRotateSecret?: () => void;
   busy: boolean;
   serverError: string | null;
   onSave: (payload: { triggerType: TriggerType; configJson: string }) => void;
@@ -88,6 +90,9 @@ export function TriggerInspectorForm({
     editingTrigger?.triggerType === TriggerType.Schedule ? readCron(editingTrigger.configJson) : '*/5 * * * *',
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const isExistingWebhook = editingTrigger?.triggerType === TriggerType.Webhook;
+  const isUnchangedWebhook = isExistingWebhook && triggerType === TriggerType.Webhook;
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -104,7 +109,7 @@ export function TriggerInspectorForm({
     }
 
     if (triggerType === TriggerType.Webhook) {
-      // Server generates a 32-byte cryptographically random secret and returns it once.
+      // Server generates a 32-byte random secret on create or type change; regular PUT preserves existing secret.
       onSave({ triggerType, configJson: '{}' });
     }
   };
@@ -176,7 +181,7 @@ export function TriggerInspectorForm({
 
         {triggerType === TriggerType.Webhook && (
           <>
-            {editingTrigger?.triggerType === TriggerType.Webhook && (
+            {isExistingWebhook && (
               <div className="form-field">
                 <label>Webhook URL</label>
                 <div className="canvas-webhook-copy" style={{ marginTop: 0 }}>
@@ -229,8 +234,8 @@ export function TriggerInspectorForm({
 
             <div className="alert alert-info" style={{ fontSize: 12.5 }}>
               <span>
-                {editingTrigger?.triggerType === TriggerType.Webhook
-                  ? 'Clicking Rotate Secret generates a new 256-bit secret on the server and immediately invalidates the old one. Only its SHA-256 hash is stored.'
+                {isExistingWebhook
+                  ? 'Updating this trigger preserves the current secret. Use Rotate Secret to generate a new 256-bit secret and immediately invalidate the old one.'
                   : 'FlowForge automatically generates a 256-bit secret on the server and shows it once after saving. Pass it via the X-Webhook-Secret header.'}
               </span>
             </div>
@@ -248,17 +253,24 @@ export function TriggerInspectorForm({
               Cancel
             </button>
           )}
-          <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
-            {busy
-              ? 'Saving...'
-              : triggerType === TriggerType.Webhook
-                ? editingTrigger?.triggerType === TriggerType.Webhook
-                  ? 'Rotate Secret'
-                  : 'Create Webhook'
-                : editingTrigger
-                  ? 'Save Trigger'
-                  : 'Add Trigger'}
-          </button>
+          {isUnchangedWebhook && onRotateSecret ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onRotateSecret} disabled={busy}>
+              <RefreshCw size={14} />
+              <span>{busy ? 'Rotating...' : 'Rotate Secret'}</span>
+            </button>
+          ) : (
+            <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+              {busy
+                ? 'Saving...'
+                : triggerType === TriggerType.Webhook
+                  ? editingTrigger
+                    ? 'Save & Generate Secret'
+                    : 'Create Webhook'
+                  : editingTrigger
+                    ? 'Save Trigger'
+                    : 'Add Trigger'}
+            </button>
+          )}
         </div>
       </form>
     </div>

@@ -49,6 +49,13 @@ public class TriggersController : ControllerBase
         return result is null ? NotFound() : Ok(ToResponseDto(result.Value.Trigger, result.Value.WebhookSecret));
     }
 
+    [HttpPost("{id:int}/rotate-secret")]
+    public async Task<ActionResult<TriggerResponseDto>> RotateWebhookSecret(int workflowId, int id)
+    {
+        var result = await _triggerService.RotateWebhookSecretAsync(workflowId, id);
+        return result is null ? NotFound() : Ok(ToResponseDto(result.Value.Trigger, result.Value.WebhookSecret));
+    }
+
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> DeleteTrigger(int workflowId, int id)
     {

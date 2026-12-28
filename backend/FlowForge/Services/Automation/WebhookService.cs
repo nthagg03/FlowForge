@@ -120,7 +120,7 @@ public class WebhookService : IWebhookService
                 }
             }
 
-            // Backwards compatibility for pre-SHA256 BCrypt-hashed webhook triggers.
+            // Legacy fallback for pre-SHA256 BCrypt-hashed webhook triggers — remove after migration window (target: 2027-03-31).
             if (document.RootElement.TryGetProperty("secretHash", out var hashProperty) &&
                 hashProperty.ValueKind == JsonValueKind.String)
             {
@@ -130,7 +130,7 @@ public class WebhookService : IWebhookService
                     BCrypt.Net.BCrypt.Verify(providedSecret, hash);
             }
 
-            // Backwards compatibility for legacy plaintext webhook triggers already in DB.
+            // Legacy fallback for plaintext webhook triggers — remove after migration window (target: 2027-03-31).
             if (document.RootElement.TryGetProperty("secret", out var secretProperty) &&
                 secretProperty.ValueKind == JsonValueKind.String)
             {

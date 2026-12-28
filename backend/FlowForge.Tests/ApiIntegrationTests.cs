@@ -176,14 +176,23 @@ public class ApiIntegrationTests
         var okWhResp = await client.SendAsync(okWhReq);
         Assert.Equal(HttpStatusCode.Accepted, okWhResp.StatusCode);
 
-        // 6b. Rotate Webhook trigger secret -> old secret fails (401), new server-generated secret succeeds (202)
-        var updateTrResp = await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/triggers/{trigger.Id}", new
+        // 6b. Regular PUT on existing Webhook preserves secret; explicit rotate-secret invalidates old & issues new
+        var noopUpdateResp = await clientA.PutAsJsonAsync($"/api/workflows/{wf.Id}/triggers/{trigger.Id}", new
         {
             triggerType = TriggerType.Webhook,
             configJson = "{}"
         });
-        Assert.Equal(HttpStatusCode.OK, updateTrResp.StatusCode);
-        var rotatedTrigger = (await updateTrResp.Content.ReadFromJsonAsync<TriggerResponseDto>())!;
+        Assert.Equal(HttpStatusCode.OK, noopUpdateResp.StatusCode);
+        var noopUpdatedTrigger = (await noopUpdateResp.Content.ReadFromJsonAsync<TriggerResponseDto>())!;
+        Assert.Null(noopUpdatedTrigger.WebhookSecret);
+
+        using var stillValidWhReq = new HttpRequestMessage(HttpMethod.Post, $"/api/webhooks/{trigger.Id}");
+        stillValidWhReq.Headers.Add("X-Webhook-Secret", webhookSecret);
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(stillValidWhReq)).StatusCode);
+
+        var rotateResp = await clientA.PostAsync($"/api/workflows/{wf.Id}/triggers/{trigger.Id}/rotate-secret", null);
+        Assert.Equal(HttpStatusCode.OK, rotateResp.StatusCode);
+        var rotatedTrigger = (await rotateResp.Content.ReadFromJsonAsync<TriggerResponseDto>())!;
         Assert.False(string.IsNullOrWhiteSpace(rotatedTrigger.WebhookSecret));
         Assert.NotEqual(webhookSecret, rotatedTrigger.WebhookSecret);
 

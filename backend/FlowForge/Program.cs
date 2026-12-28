@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
 using FlowForge.Data;
@@ -13,6 +14,7 @@ using FlowForge.Services.Security;
 using Hangfire;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -55,6 +57,31 @@ builder.Services.AddScoped<IExecutionRepository, ExecutionRepository>();
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
 JwtOptions.ValidateKey(jwtOptions.Key);
+
+// Fail fast if SeedAdmin:Password is configured with a weak or placeholder value.
+if (!string.IsNullOrWhiteSpace(builder.Configuration["SeedAdmin:Email"]))
+{
+    AutomationStartupService.ValidateSeedAdminPassword(builder.Configuration["SeedAdmin:Password"]);
+}
+
+// Forwarded headers for accurate client IP rate limiting when deployed behind a reverse proxy.
+var knownProxyValues = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    if (knownProxyValues.Length > 0)
+    {
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+        foreach (var rawIp in knownProxyValues)
+        {
+            if (IPAddress.TryParse(rawIp, out var proxyIp))
+            {
+                options.KnownProxies.Add(proxyIp);
+            }
+        }
+    }
+});
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -213,6 +240,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseExceptionHandler();
+app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
 app.UseRateLimiter();

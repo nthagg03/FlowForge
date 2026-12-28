@@ -78,11 +78,16 @@ public class TriggerService : ITriggerService
             return null;
         }
 
+        var wasWebhook = trigger.TriggerType == TriggerType.Webhook;
         string? webhookSecret = null;
         trigger.TriggerType = triggerDto.TriggerType;
         if (triggerDto.TriggerType == TriggerType.Webhook)
         {
-            (trigger.ConfigJson, webhookSecret) = _configProtection.GenerateWebhookTriggerConfig();
+            // Only generate a new secret when transitioning to Webhook; preserve existing secret on regular PUT updates.
+            if (!wasWebhook)
+            {
+                (trigger.ConfigJson, webhookSecret) = _configProtection.GenerateWebhookTriggerConfig();
+            }
         }
         else
         {
@@ -91,6 +96,28 @@ public class TriggerService : ITriggerService
 
         var updated = await _triggerRepository.UpdateTriggerAsync(trigger);
         _scheduleSyncService.SyncTrigger(updated, workflow.Status);
+
+        return (updated, webhookSecret);
+    }
+
+    public async Task<(Trigger Trigger, string WebhookSecret)?> RotateWebhookSecretAsync(int workflowId, int id)
+    {
+        await GetAccessibleWorkflowOrThrowAsync(workflowId);
+
+        var trigger = await _triggerRepository.GetTriggerByIdAsync(workflowId, id);
+        if (trigger is null)
+        {
+            return null;
+        }
+
+        if (trigger.TriggerType != TriggerType.Webhook)
+        {
+            throw new BadRequestException($"Trigger {id} is not a Webhook trigger.");
+        }
+
+        var (storedConfig, webhookSecret) = _configProtection.GenerateWebhookTriggerConfig();
+        trigger.ConfigJson = storedConfig;
+        var updated = await _triggerRepository.UpdateTriggerAsync(trigger);
 
         return (updated, webhookSecret);
     }
