@@ -8,7 +8,7 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 - **Strategy-based Execution Engine**: Pluggable `IActionHandler` implementations (`WriteLog`, `CallApi`, `SendEmail`) resolved via DI dictionary (`ActionHandlerResolver`), with per-step retries (up to 3 attempts), 60-second execution budgets, and guaranteed finalization + startup crash recovery.
 - **Background Automation**: Hangfire backed by SQL Server for recurring cron schedules (`Schedule` triggers with overlap protection) and non-blocking public webhooks (`POST /api/webhooks/{triggerId}` with server-generated 256-bit secrets hashed with SHA-256).
 - **Security by Default**: Connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback` blocking loopback/private/metadata/CGNAT/IPv4-mapped ranges and preventing DNS rebinding), ASP.NET Core Data Protection encryption for `Step.ConfigJson`, per-IP rate limiting on `/api/auth/*` and `/api/webhooks/*`, JWT Bearer authentication with BCrypt password hashing & refresh-token reuse revocation, and per-user ownership authorization (`User` vs `Admin`).
-- **Automated Verification & Packaging**: 98 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout rotation, legacy plaintext migration, and real HTTP execution cancellation), Docker multi-stage build + `docker-compose.yml`, and GitHub Actions CI with a SQL Server 2022 service container.
+- **Automated Verification & Packaging**: 129 xUnit/Moq unit and HTTP `WebApplicationFactory` integration tests (including `Production` mode, live MailKit SMTP wire delivery, real SQL Server + Hangfire background execution & restart key persistence, JWT refresh/logout & reuse revocation, per-IP rate limiting, Phase 9 expression data flow & encrypted snapshot concurrency, and execution retention cleanup), fullstack Docker Compose (Nginx frontend + .NET API + SQL Server with least-privilege login), and GitHub Actions CI with a SQL Server 2022 service container.
 
 ---
 
@@ -18,11 +18,14 @@ FlowForge is a backend workflow automation platform built with **ASP.NET Core We
 FlowForge/
 ├── backend/
 │   ├── FlowForge/            # ASP.NET Core Web API (.NET 10)
+│   │   └── Infrastructure/   # GlobalExceptionHandler, DatabaseHealthCheck
 │   ├── FlowForge.Tests/      # xUnit unit & integration tests
 │   ├── FlowForge.slnx
 │   ├── Dockerfile
 │   └── .dockerignore
 ├── frontend/                 # React + TypeScript + Vite
+│   ├── Dockerfile            # Multi-stage Node 24 -> Nginx 1.27
+│   └── nginx.conf            # SPA fallback, /api proxy & security headers
 ├── .github/workflows/ci.yml
 ├── docker-compose.yml
 └── .env.example
@@ -34,7 +37,8 @@ FlowForge/
 
 ```mermaid
 flowchart LR
-    Client["Client / REST API"] -->|JWT Bearer| Controllers
+    Browser["Browser"] --> Frontend["Frontend (React + TypeScript + Vite / Nginx)"]
+    Frontend -->|"/api (JWT Bearer)"| Controllers
     WebhookCaller["External Webhook"] -->|X-Webhook-Secret| Webhooks["WebhooksController"]
     HangfireCron["Hangfire Cron Scheduler"] --> JobRunner["WorkflowJobRunner"]
 
@@ -196,6 +200,18 @@ sequenceDiagram
 - **Frontend Token Storage & Security Headers (Known Trade-offs)**: The React frontend currently stores access and refresh tokens in `localStorage` (no `dangerouslySetInnerHTML`/`eval`, low XSS surface); for higher-assurance production deployments, move the refresh token into an `HttpOnly; Secure; SameSite` cookie and serve `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and frame-protection headers from your reverse proxy/static host.
 - **Secrets Management & Docker DB Privilege**: `Jwt:Key`, `DB_APP_PASSWORD`, `SeedAdmin`, and `Smtp:Password` must be supplied via `dotnet user-secrets` (local development) or environment variables and never committed to source control. In Docker Compose, SQL Server binds only to `127.0.0.1:1433` and the API connects using a dedicated `flowforge_app` login scoped to `FlowForgeDb` (`db_owner` is granted on that single database so `Database:AutoMigrate=true` can apply EF Core migrations at startup; it has no `sysadmin`/`sa` privileges).
 
+### 7. Data Flow & Execution Consistency (Phase 9)
+- **Structured Step Outputs**: Every step stores both human-readable `Output` (max 2000 chars) and bounded `OutputJson` (max 4000 chars): `WriteLog` (`{ logged, message }`), `CallApi` (`{ statusCode, reasonPhrase, body }` without request/response headers or request body), and `SendEmail` (`{ sent, to, messageId }`).
+- **Expression Resolution**: Downstream steps reference succeeded prior steps via `{{steps.<N>.output(.path)?}}` (including shorthand `{{steps.1.output.exchangeRate}}` for JSON `CallApi` bodies) across `WriteLog.message`, `CallApi.url`/`headers`/`body`, and `SendEmail.to`/`subject`/`body`. Isolated per execution via `WorkflowExecutionContext`; blocks future/failed/null references and still enforces full URL + connection-time SSRF validation **after** resolution.
+- **Encrypted Execution Snapshots**: On execution start, `WorkflowExecutor` captures and encrypts an immutable snapshot (`StepsSnapshotJson` + `WorkflowNameSnapshot`). Mid-run workflow edits/reorders never alter an in-flight execution, and `ExecutionDetailDto.SnapshotSteps` returns redacted configs.
+- **Concurrency & Shutdown Distinction**: Filtered unique index `IX_WorkflowExecutions_WorkflowId_ActiveRunning` (`WHERE [Status] = 0`) enforces at most one active `Running` execution per workflow across multiple workers (`409 Conflict` for manual runs; clean skip for schedule/webhook). `FailureReason` distinguishes user cancellation (`Cancelled`), graceful `ApplicationStopping` shutdown (`Failed`), timeout (`Failed`), and worker crash recovery (`AutomationStartupService`).
+
+### 8. Observability & Operations (Phase 10)
+- **Correlation IDs & Structured Logging**: Every HTTP request echoes/generates `X-Correlation-ID` in a logging scope; `WorkflowExecutor` scopes `ExecutionId`, `WorkflowId`, and `TriggerType` around start, retry, step completion, and finalization logs without logging secrets.
+- **Database Health Check**: `GET /health` runs `DatabaseHealthCheck` (`CanConnectAsync`) so orchestrators detect SQL Server outages instead of reporting process liveness only.
+- **Execution Log Retention**: `AutomationStartupService` prunes completed executions older than `Retention:ExecutionLogDays` (default `30` days; set `0` to disable) while preserving `Running` records.
+- **Production Frontend Proxy & Security Headers**: `frontend/nginx.conf` serves the SPA, proxies `/api/` and `/health` same-origin to `api:8080` with forwarded IP headers, and sets `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`.
+
 ---
 
 ## API Endpoints
@@ -264,15 +280,19 @@ sequenceDiagram
 ```bash
 cp .env.example .env
 ```
-2. Start SQL Server 2022 and the FlowForge API (auto-applies EF Core migrations and persists Data Protection keys in a Docker volume):
+2. Start SQL Server 2022, one-shot `sqlserver-init` (creates least-privilege `flowforge_app` login), the FlowForge API, and the Nginx-served React frontend:
 ```bash
 docker compose up --build
 ```
-3. Verify the API is healthy:
+3. Open the app at `http://localhost:3000` (API at `http://localhost:8080`, SQL Server bound to `127.0.0.1:1433`). Verify health:
 ```bash
-curl http://localhost:8080/health
+curl http://localhost:3000/health
 ```
 *(In `Production` mode, `/hangfire` and `/openapi/v1.json` are disabled by default. Set `ASPNETCORE_ENVIRONMENT=Development` in `.env` to inspect the Hangfire Dashboard locally.)*
+
+#### Deployment & Rollback Checklist
+- Replace all `ChangeMe*` values in `.env` (`JWT_KEY` ≥ 32 bytes, `SEED_ADMIN_PASSWORD` ≥ 12 chars, `SA_PASSWORD`, `DB_APP_PASSWORD`) and set `ForwardedHeaders__KnownProxies__0` if running behind an external reverse proxy/load balancer.
+- Back up SQL Server before deploying schema migrations. Migrations in this repository are additive (non-destructive); roll back by redeploying the previous image tag and reverting only additive columns/indexes if required.
 
 ### Option B: Run Locally (.NET 10 + SQL Server Express)
 
@@ -340,6 +360,14 @@ Open and run requests in `backend/FlowForge/FlowForge.http` using Visual Studio,
 
 ### CI/CD
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs automatically on pushes and pull requests to `main` with a SQL Server 2022 service container:
-1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 98 unit, HTTP integration, and real SQL Server + Hangfire tests).
-2. `npm ci` and `npm run build` in `frontend/` (TypeScript check + Vite production bundle).
-3. `docker build` to verify the multi-stage Linux container image.
+1. `dotnet restore`, `dotnet build -c Release`, and `dotnet test -c Release` (all 129 unit, HTTP integration, and real SQL Server + Hangfire tests).
+2. `npm ci`, `npm run lint`, and `npm run build` in `frontend/` (oxlint + TypeScript + Vite production bundle).
+3. `docker compose config --quiet` and Docker image builds for both `backend/` and `frontend/`.
+
+---
+
+## Portfolio / CV Highlights
+- Built **FlowForge**, a fullstack modular-monolith workflow automation platform with ASP.NET Core (.NET 10), EF Core, SQL Server, Hangfire, and React/TypeScript (8 screens including a 3-pane sequential Workflow Studio and live execution monitoring).
+- Designed a resilient execution engine supporting structured step outputs, isolated `{{steps.<N>.output...}}` expression resolution, encrypted execution snapshots, idempotency-aware retries, real MailKit SMTP delivery, user cancellation, and crash/shutdown recovery.
+- Implemented layered security: connection-time SSRF protection (`SocketsHttpHandler.ConnectCallback`), ASP.NET Core Data Protection encryption at rest, JWT auth with BCrypt + refresh-token reuse revocation, server-generated SHA-256 webhook secrets (`FixedTimeEquals`), uniform `401` anti-enumeration, and per-IP rate limiting with `ForwardedHeaders`.
+- Automated quality & packaging with 129 xUnit/Moq unit and real SQL Server + Hangfire integration tests, multi-stage Docker images (API + Nginx frontend with CSP headers and least-privilege SQL login), and GitHub Actions CI.
