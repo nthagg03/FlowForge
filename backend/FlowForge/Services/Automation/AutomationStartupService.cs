@@ -58,6 +58,20 @@ public class AutomationStartupService : IHostedService
                 recoveredCount);
         }
 
+        var retentionDays = _configuration.GetValue("Retention:ExecutionLogDays", 30);
+        if (retentionDays > 0)
+        {
+            var prunedCount = await executionRepository.DeleteCompletedExecutionsOlderThanAsync(
+                startupUtc.AddDays(-retentionDays));
+            if (prunedCount > 0)
+            {
+                _logger.LogInformation(
+                    "Pruned {Count} completed workflow execution(s) older than {RetentionDays} day(s).",
+                    prunedCount,
+                    retentionDays);
+            }
+        }
+
         var activeScheduleTriggers = await triggerRepository.GetActiveScheduleTriggersAsync();
         scheduleSyncService.ReconcileActiveScheduleTriggers(activeScheduleTriggers);
 

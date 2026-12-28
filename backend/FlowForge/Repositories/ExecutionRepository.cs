@@ -219,4 +219,14 @@ public class ExecutionRepository : IExecutionRepository
                 .SetProperty(e => e.CompletedAt, completedAt)
                 .SetProperty(e => e.FailureReason, errorMessage));
     }
+
+    public Task<int> DeleteCompletedExecutionsOlderThanAsync(DateTime completedBeforeUtc)
+    {
+        return _dbContext.WorkflowExecutions
+            .Where(e =>
+                e.Status != ExecutionStatus.Running &&
+                e.CompletedAt != null &&
+                e.CompletedAt < completedBeforeUtc)
+            .ExecuteDeleteAsync();
+    }
 }

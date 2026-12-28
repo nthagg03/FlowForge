@@ -35,6 +35,12 @@ public class ApiIntegrationTests
         var health = await client.GetAsync("/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
         Assert.Equal("Healthy", await health.Content.ReadAsStringAsync());
+        Assert.True(health.Headers.Contains("X-Correlation-ID"));
+
+        using var traceReq = new HttpRequestMessage(HttpMethod.Get, "/health");
+        traceReq.Headers.Add("X-Correlation-ID", "trace-check-123");
+        var traceResp = await client.SendAsync(traceReq);
+        Assert.Equal("trace-check-123", traceResp.Headers.GetValues("X-Correlation-ID").Single());
 
         var hangfire = await client.GetAsync("/hangfire");
         Assert.Equal(HttpStatusCode.NotFound, hangfire.StatusCode);
@@ -538,6 +544,61 @@ public class ApiIntegrationTests
             var freshAfter = await db.WorkflowExecutions.AsNoTracking().SingleAsync(e => e.Id == freshExecId);
             Assert.Equal(ExecutionStatus.Failed, oldAfter.Status);
             Assert.Equal(ExecutionStatus.Running, freshAfter.Status);
+        }
+    }
+
+    [Fact]
+    public async Task ExecutionRetention_DeletesOnlyOldCompletedExecutions()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port);
+
+        int oldDoneId;
+        int recentDoneId;
+        int runningId;
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var admin = await db.Users.SingleAsync(u => u.Email == "admin@test.local");
+            var wf = new FlowForge.Models.Entities.Workflow("Retention Flow", admin.Id) { Status = WorkflowStatus.Active };
+            db.Workflows.Add(wf);
+            await db.SaveChangesAsync();
+
+            var oldDone = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            {
+                Status = ExecutionStatus.Success,
+                StartedAt = DateTime.UtcNow.AddDays(-40),
+                CompletedAt = DateTime.UtcNow.AddDays(-40)
+            };
+            var recentDone = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            {
+                Status = ExecutionStatus.Success,
+                StartedAt = DateTime.UtcNow.AddDays(-2),
+                CompletedAt = DateTime.UtcNow.AddDays(-2)
+            };
+            var running = new FlowForge.Models.Entities.WorkflowExecution(wf.Id, TriggerType.Manual)
+            {
+                Status = ExecutionStatus.Running,
+                StartedAt = DateTime.UtcNow.AddDays(-40)
+            };
+            db.WorkflowExecutions.AddRange(oldDone, recentDone, running);
+            await db.SaveChangesAsync();
+            oldDoneId = oldDone.Id;
+            recentDoneId = recentDone.Id;
+            runningId = running.Id;
+
+            var repo = scope.ServiceProvider.GetRequiredService<FlowForge.Repositories.Interfaces.IExecutionRepository>();
+            var deleted = await repo.DeleteCompletedExecutionsOlderThanAsync(DateTime.UtcNow.AddDays(-30));
+            Assert.Equal(1, deleted);
+        }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.WorkflowExecutions.AnyAsync(e => e.Id == oldDoneId));
+            Assert.True(await db.WorkflowExecutions.AnyAsync(e => e.Id == recentDoneId));
+            Assert.True(await db.WorkflowExecutions.AnyAsync(e => e.Id == runningId));
         }
     }
 

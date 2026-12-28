@@ -85,6 +85,19 @@ public class WorkflowExecutor : IWorkflowExecutor
         };
         execution = await _executionRepository.CreateExecutionAsync(execution);
 
+        using var logScope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["ExecutionId"] = execution.Id,
+            ["WorkflowId"] = workflowId,
+            ["TriggerType"] = triggerType.ToString()
+        });
+        _logger.LogInformation(
+            "Started workflow execution {ExecutionId} for workflow {WorkflowId} ({TriggerType}, {StepCount} step(s)).",
+            execution.Id,
+            workflowId,
+            triggerType,
+            snapshotSteps.Count);
+
         var appStoppingToken = _hostApplicationLifetime.ApplicationStopping;
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(ExecutionTimeoutSeconds));
         using var userCancelCts = new CancellationTokenSource();
@@ -186,6 +199,11 @@ public class WorkflowExecutor : IWorkflowExecutor
 
             execution.CompletedAt = _timeProvider.GetUtcNow().UtcDateTime;
             await SafeSaveAsync(execution);
+            _logger.LogInformation(
+                "Finalized workflow execution {ExecutionId} with status {Status} (Reason: {FailureReason}).",
+                execution.Id,
+                execution.Status,
+                execution.FailureReason ?? "None");
         }
 
         return execution;
@@ -274,6 +292,11 @@ public class WorkflowExecutor : IWorkflowExecutor
             }
 
             var delayIndex = attempt - 1;
+            _logger.LogWarning(
+                "Retrying step {StepId} ({ActionType}) after attempt {Attempt} failed with retryable error.",
+                step.StepId,
+                step.ActionType,
+                attempt);
             if (delayIndex < RetryDelaysMs.Length)
             {
                 try
@@ -316,6 +339,24 @@ public class WorkflowExecutor : IWorkflowExecutor
 
         log.CompletedAt = _timeProvider.GetUtcNow().UtcDateTime;
         await SafeSaveAsync(log);
+
+        if (log.Status == ExecutionStatus.Success)
+        {
+            _logger.LogInformation(
+                "Step {StepId} ({ActionType}) succeeded in {AttemptCount} attempt(s).",
+                step.StepId,
+                step.ActionType,
+                log.AttemptCount);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "Step {StepId} ({ActionType}) finished with status {Status} after {AttemptCount} attempt(s).",
+                step.StepId,
+                step.ActionType,
+                log.Status,
+                log.AttemptCount);
+        }
 
         return log.Status == ExecutionStatus.Success;
     }

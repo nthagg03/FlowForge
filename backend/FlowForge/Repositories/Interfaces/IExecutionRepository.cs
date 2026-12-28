@@ -22,4 +22,5 @@ public interface IExecutionRepository
     Task<DashboardSummaryDto> GetDashboardSummaryAsync(int? userId);
     Task<bool> HasRunningExecutionAsync(int workflowId);
     Task<int> MarkStaleRunningExecutionsAsFailedAsync(DateTime startedBeforeUtc, DateTime completedAt, string errorMessage);
+    Task<int> DeleteCompletedExecutionsOlderThanAsync(DateTime completedBeforeUtc);
 }

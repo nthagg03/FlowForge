@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
@@ -198,7 +199,8 @@ builder.Services.AddSingleton(TimeProvider.System);
 // Error handling & health checks
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database");
 
 builder.Services.AddControllers();
 
@@ -240,6 +242,26 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseExceptionHandler();
+
+// Correlation ID middleware so every HTTP log line can be traced end-to-end.
+app.Use(async (context, next) =>
+{
+    const string headerName = "X-Correlation-ID";
+    var incoming = context.Request.Headers[headerName].FirstOrDefault();
+    var correlationId = !string.IsNullOrWhiteSpace(incoming) &&
+        incoming.Length <= 64 &&
+        incoming.All(c => c is >= '!' and <= '~')
+            ? incoming
+            : Activity.Current?.Id ?? context.TraceIdentifier;
+
+    context.Response.Headers[headerName] = correlationId;
+    var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("FlowForge.Request");
+    using (logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId }))
+    {
+        await next();
+    }
+});
+
 app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
