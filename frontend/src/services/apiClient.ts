@@ -1,6 +1,6 @@
 import type { AuthResponseDto } from '../types/api';
 
-const RAW_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+const RAW_BASE_URL = (import.meta.env?.VITE_API_BASE_URL as string | undefined) ?? '';
 export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
 
 // Keep the short-lived access token in JS memory only; refresh tokens live in an HttpOnly cookie.
