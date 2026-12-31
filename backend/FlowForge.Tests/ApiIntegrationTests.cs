@@ -62,7 +62,8 @@ public class ApiIntegrationTests
         await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port);
         using var client = factory.CreateClient();
 
-        // 1. Register User A & User B, Login Seeded Admin
+        // 1. Register User A & User B, Login Seeded Admin (explicit body transport for non-browser API client test)
+        client.DefaultRequestHeaders.Add("X-Auth-Token-Transport", "body");
         var regA = await client.PostAsJsonAsync("/api/auth/register", new { email = "alice@example.com", password = "Password@123" });
         Assert.Equal(HttpStatusCode.Created, regA.StatusCode);
         var authA = (await regA.Content.ReadFromJsonAsync<AuthResponseDto>())!;
@@ -671,12 +672,13 @@ public class ApiIntegrationTests
     }
 
     [Fact]
-    public async Task AuthEndpoints_SetHttpOnlyRefreshCookie_AndSupportCookieOnlyRefreshAndLogout()
+    public async Task AuthEndpoints_SetHttpOnlySecureRefreshCookie_OmitTokenFromBody_AndBlockHeaderSpoofing()
     {
         await using var smtp = new LocalTestSmtpServer();
         await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port);
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
+            BaseAddress = new Uri("https://localhost"),
             HandleCookies = true
         });
 
@@ -687,20 +689,34 @@ public class ApiIntegrationTests
         });
         Assert.Equal(HttpStatusCode.Created, registerResp.StatusCode);
 
+        var registerJson = await registerResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("refreshToken", registerJson, StringComparison.OrdinalIgnoreCase);
+
         var setCookie = Assert.Single(registerResp.Headers.GetValues("Set-Cookie"));
         Assert.Contains("flowforge_refresh_token=", setCookie, StringComparison.Ordinal);
         Assert.Contains("httponly", setCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", setCookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("samesite=lax", setCookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("path=/api/auth", setCookie, StringComparison.OrdinalIgnoreCase);
 
-        // Cookie-only refresh (empty JSON body) returns new tokens and rotates the cookie
-        var refreshResp = await client.PostAsJsonAsync("/api/auth/refresh", new { });
+        // Cookie-only refresh ignores spoofed X-Auth-Token-Transport: body and omits refreshToken from JSON
+        using var spoofedRefreshReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/refresh")
+        {
+            Content = JsonContent.Create(new { })
+        };
+        spoofedRefreshReq.Headers.Add("X-Auth-Token-Transport", "body");
+        var refreshResp = await client.SendAsync(spoofedRefreshReq);
         Assert.Equal(HttpStatusCode.OK, refreshResp.StatusCode);
-        var refreshed = (await refreshResp.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+
+        var refreshJson = await refreshResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("refreshToken", refreshJson, StringComparison.OrdinalIgnoreCase);
+        var refreshed = JsonSerializer.Deserialize<AuthResponseDto>(refreshJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         Assert.False(string.IsNullOrWhiteSpace(refreshed.AccessToken));
+        Assert.Null(refreshed.RefreshToken);
         var rotatedCookie = Assert.Single(refreshResp.Headers.GetValues("Set-Cookie"));
         Assert.Contains("flowforge_refresh_token=", rotatedCookie, StringComparison.Ordinal);
         Assert.Contains("httponly", rotatedCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", rotatedCookie, StringComparison.OrdinalIgnoreCase);
 
         // Cookie-only logout revokes the refresh token and clears the cookie
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", refreshed.AccessToken);
@@ -713,6 +729,44 @@ public class ApiIntegrationTests
         client.DefaultRequestHeaders.Authorization = null;
         var afterLogoutRefresh = await client.PostAsJsonAsync("/api/auth/refresh", new { });
         Assert.Equal(HttpStatusCode.Unauthorized, afterLogoutRefresh.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthEndpoints_RespectCookieSecureDefaultsAndExplicitOverride()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+
+        // Production over plain HTTP behind an internal proxy still marks refresh cookie Secure by default
+        await using (var prodFactory = new FlowForgeWebApplicationFactory("Production", smtp.Port))
+        using (var prodClient = prodFactory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("http://localhost") }))
+        {
+            var resp = await prodClient.PostAsJsonAsync("/api/auth/register", new { email = "prod-http@example.com", password = "Password@123" });
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            var setCookie = Assert.Single(resp.Headers.GetValues("Set-Cookie"));
+            Assert.Contains("secure", setCookie, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Development over plain HTTP omits Secure; explicit RefreshCookieSecure=false overrides Production default
+        await using (var devFactory = new FlowForgeWebApplicationFactory("Development", smtp.Port))
+        using (var devClient = devFactory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("http://localhost") }))
+        {
+            var resp = await devClient.PostAsJsonAsync("/api/auth/register", new { email = "dev-http@example.com", password = "Password@123" });
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            var setCookie = Assert.Single(resp.Headers.GetValues("Set-Cookie"));
+            Assert.DoesNotContain("; secure", setCookie, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using (var overrideFactory = new FlowForgeWebApplicationFactory(
+            "Production",
+            smtp.Port,
+            extraSettings: new Dictionary<string, string> { ["Jwt:RefreshCookieSecure"] = "false" }))
+        using (var overrideClient = overrideFactory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("http://localhost") }))
+        {
+            var resp = await overrideClient.PostAsJsonAsync("/api/auth/register", new { email = "override-http@example.com", password = "Password@123" });
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            var setCookie = Assert.Single(resp.Headers.GetValues("Set-Cookie"));
+            Assert.DoesNotContain("; secure", setCookie, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]

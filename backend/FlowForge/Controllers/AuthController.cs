@@ -15,19 +15,24 @@ namespace FlowForge.Controllers;
 public class AuthController : ControllerBase
 {
     public const string RefreshTokenCookieName = "flowforge_refresh_token";
+    public const string TokenTransportHeaderName = "X-Auth-Token-Transport";
+    public const string BodyTokenTransportValue = "body";
 
     private readonly IAuthService _authService;
     private readonly ICurrentUserService _currentUserService;
     private readonly JwtOptions _jwtOptions;
+    private readonly IHostEnvironment _environment;
 
     public AuthController(
         IAuthService authService,
         ICurrentUserService currentUserService,
-        IOptions<JwtOptions> jwtOptions)
+        IOptions<JwtOptions> jwtOptions,
+        IHostEnvironment environment)
     {
         _authService = authService;
         _currentUserService = currentUserService;
         _jwtOptions = jwtOptions.Value;
+        _environment = environment;
     }
 
     [AllowAnonymous]
@@ -35,7 +40,7 @@ public class AuthController : ControllerBase
     public async Task<ActionResult<AuthResponseDto>> Register(RegisterDto dto)
     {
         var result = await _authService.RegisterAsync(dto);
-        SetRefreshTokenCookie(result.RefreshToken);
+        ApplyRefreshTokenTransport(result, allowBodyTransport: IsBodyTokenTransportRequested());
         return StatusCode(StatusCodes.Status201Created, result);
     }
 
@@ -44,7 +49,7 @@ public class AuthController : ControllerBase
     public async Task<ActionResult<AuthResponseDto>> Login(LoginDto dto)
     {
         var result = await _authService.LoginAsync(dto);
-        SetRefreshTokenCookie(result.RefreshToken);
+        ApplyRefreshTokenTransport(result, allowBodyTransport: IsBodyTokenTransportRequested());
         return Ok(result);
     }
 
@@ -53,6 +58,7 @@ public class AuthController : ControllerBase
     public async Task<ActionResult<AuthResponseDto>> Refresh(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RefreshTokenRequestDto? dto = null)
     {
+        var hasBodyToken = !string.IsNullOrWhiteSpace(dto?.RefreshToken);
         var token = ResolveRefreshToken(dto);
         if (string.IsNullOrWhiteSpace(token))
         {
@@ -63,7 +69,8 @@ public class AuthController : ControllerBase
         try
         {
             var result = await _authService.RefreshAsync(new RefreshTokenRequestDto { RefreshToken = token });
-            SetRefreshTokenCookie(result.RefreshToken);
+            // Never return a cookie-originated refresh token in the JSON body, even if the header requests body transport.
+            ApplyRefreshTokenTransport(result, allowBodyTransport: hasBodyToken && IsBodyTokenTransportRequested());
             return Ok(result);
         }
         catch (UnauthorizedException)
@@ -100,6 +107,23 @@ public class AuthController : ControllerBase
         });
     }
 
+    private bool IsBodyTokenTransportRequested() =>
+        string.Equals(
+            Request.Headers[TokenTransportHeaderName].ToString(),
+            BodyTokenTransportValue,
+            StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyRefreshTokenTransport(AuthResponseDto result, bool allowBodyTransport)
+    {
+        if (allowBodyTransport)
+        {
+            return;
+        }
+
+        SetRefreshTokenCookie(result.RefreshToken);
+        result.RefreshToken = null;
+    }
+
     private string? ResolveRefreshToken(RefreshTokenRequestDto? dto) =>
         !string.IsNullOrWhiteSpace(dto?.RefreshToken)
             ? dto.RefreshToken
@@ -108,7 +132,7 @@ public class AuthController : ControllerBase
     private CookieOptions BuildRefreshCookieOptions(DateTimeOffset? expires) => new()
     {
         HttpOnly = true,
-        Secure = Request.IsHttps,
+        Secure = _jwtOptions.RefreshCookieSecure ?? (!_environment.IsDevelopment() || Request.IsHttps),
         SameSite = SameSiteMode.Lax,
         Path = "/api/auth",
         IsEssential = true,
