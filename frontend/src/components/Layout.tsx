@@ -1,7 +1,7 @@
 import { Activity, GitBranch, LayoutDashboard, LogOut, Menu, Moon, Sun, User, X, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
-import { useAuth } from '../features/auth/AuthContext';
+import { useAuth } from '../features/auth/useAuth';
 
 type ThemeMode = 'light' | 'dark';
 

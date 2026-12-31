@@ -24,8 +24,8 @@ import {
   ForbiddenState,
   LoadingState,
   WorkflowStatusBadge,
-  useToast,
 } from '../components/UiStates';
+import { useToast } from '../components/useToast';
 import { StepInspectorForm } from '../features/builder/StepFormModal';
 import { TriggerInspectorForm } from '../features/builder/TriggerFormModal';
 import { API_BASE_URL, ApiError } from '../services/apiClient';
@@ -102,7 +102,12 @@ function getCronText(configJson: string): string {
 
 export function WorkflowBuilderPage() {
   const { id } = useParams();
-  const workflowId = Number(id);
+  return <WorkflowBuilderView key={id ?? ''} rawId={id} />;
+}
+
+function WorkflowBuilderView({ rawId }: { rawId?: string }) {
+  const workflowId = Number(rawId);
+  const isValidId = Number.isFinite(workflowId) && workflowId > 0;
   const navigate = useNavigate();
   const { notify } = useToast();
 
@@ -124,17 +129,11 @@ export function WorkflowBuilderPage() {
   const [reordering, setReordering] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const loadAll = useCallback(async () => {
-    if (!Number.isFinite(workflowId) || workflowId <= 0) {
-      setError('Invalid workflow ID.');
-      setLoading(false);
-      return;
-    }
+    if (!isValidId) return;
 
-    setLoading(true);
-    setError(null);
-    setErrorStatus(null);
     try {
       const [wf, wfSteps, wfTriggers] = await Promise.all([
         workflowApi.get(workflowId),
@@ -144,6 +143,8 @@ export function WorkflowBuilderPage() {
       setWorkflow(wf);
       setSteps([...wfSteps].sort((a, b) => a.order - b.order));
       setTriggers(wfTriggers);
+      setError(null);
+      setErrorStatus(null);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorStatus(err.status);
@@ -154,11 +155,49 @@ export function WorkflowBuilderPage() {
     } finally {
       setLoading(false);
     }
-  }, [workflowId]);
+  }, [isValidId, workflowId]);
+
+  const handleReload = () => {
+    setLoading(true);
+    setError(null);
+    setErrorStatus(null);
+    setReloadTick((n) => n + 1);
+  };
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    if (!isValidId) return;
+    let active = true;
+
+    Promise.all([
+      workflowApi.get(workflowId),
+      workflowApi.listSteps(workflowId),
+      workflowApi.listTriggers(workflowId),
+    ])
+      .then(([wf, wfSteps, wfTriggers]) => {
+        if (!active) return;
+        setWorkflow(wf);
+        setSteps([...wfSteps].sort((a, b) => a.order - b.order));
+        setTriggers(wfTriggers);
+        setError(null);
+        setErrorStatus(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError) {
+          setErrorStatus(err.status);
+          setError(err.message);
+        } else {
+          setError('Failed to load workflow.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isValidId, workflowId, reloadTick]);
 
   const webhookBaseUrl = API_BASE_URL || window.location.origin;
 
@@ -388,6 +427,17 @@ export function WorkflowBuilderPage() {
     }
   };
 
+  if (!isValidId) {
+    return (
+      <div className="form-stack">
+        <ErrorAlert message="Invalid workflow ID." />
+        <Link to="/workflows" className="btn btn-secondary" style={{ alignSelf: 'flex-start' }}>
+          <ArrowLeft size={14} />
+          <span>Back to Workflows</span>
+        </Link>
+      </div>
+    );
+  }
   if (loading) return <LoadingState message="Loading workflow studio..." />;
   if (errorStatus === 403) {
     return <ForbiddenState message={error ?? undefined} backTo="/workflows" backLabel="Back to Workflows" />;
@@ -395,7 +445,7 @@ export function WorkflowBuilderPage() {
   if (error || !workflow) {
     return (
       <div className="form-stack">
-        <ErrorAlert message={error ?? 'Workflow not found.'} onRetry={() => void loadAll()} />
+        <ErrorAlert message={error ?? 'Workflow not found.'} onRetry={handleReload} />
         <Link to="/workflows" className="btn btn-secondary" style={{ alignSelf: 'flex-start' }}>
           <ArrowLeft size={14} />
           <span>Back to Workflows</span>
@@ -440,7 +490,7 @@ export function WorkflowBuilderPage() {
             <Play size={14} />
             <span>Run Test</span>
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadAll()} disabled={busy}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={handleReload} disabled={busy}>
             <RefreshCw size={14} />
             <span>Reload</span>
           </button>

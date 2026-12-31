@@ -1,5 +1,5 @@
 import { AlertCircle, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
   EXECUTION_STATUS_LABELS,
@@ -7,6 +7,7 @@ import {
   WORKFLOW_STATUS_LABELS,
   WorkflowStatus,
 } from '../types/api';
+import { ToastContext, type ToastItem } from './useToast';
 
 export function LoadingState({ message = 'Loading...' }: { message?: string }) {
   return (
@@ -162,18 +163,6 @@ export function ConfirmModal({
   );
 }
 
-interface ToastItem {
-  id: number;
-  kind: 'success' | 'error' | 'info';
-  message: string;
-}
-
-interface ToastContextValue {
-  notify: (message: string, kind?: ToastItem['kind']) => void;
-}
-
-const ToastContext = createContext<ToastContextValue | null>(null);
-
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -210,10 +199,4 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       </div>
     </ToastContext.Provider>
   );
-}
-
-export function useToast(): ToastContextValue {
-  const ctx = useContext(ToastContext);
-  if (!ctx) throw new Error('useToast must be used within ToastProvider');
-  return ctx;
 }

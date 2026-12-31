@@ -20,8 +20,8 @@ import {
   ExecutionStatusBadge,
   ForbiddenState,
   LoadingState,
-  useToast,
 } from '../components/UiStates';
+import { useToast } from '../components/useToast';
 import { ApiError } from '../services/apiClient';
 import { executionApi } from '../services/executionApi';
 import { workflowApi } from '../services/workflowApi';
@@ -67,31 +67,32 @@ function getTimelineDot(status: ExecutionStatus) {
 
 export function ExecutionDetailPage() {
   const { id } = useParams();
-  const executionId = Number(id);
+  return <ExecutionDetailView key={id ?? ''} rawId={id} />;
+}
+
+function ExecutionDetailView({ rawId }: { rawId?: string }) {
+  const executionId = Number(rawId);
+  const isValidId = Number.isFinite(executionId) && executionId > 0;
   const navigate = useNavigate();
   const { notify } = useToast();
 
   const [execution, setExecution] = useState<ExecutionDetailDto | null>(null);
   const [workflowName, setWorkflowName] = useState<string | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(isValidId);
   const [error, setError] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [rerunOpen, setRerunOpen] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const loadDetail = useCallback(async () => {
-    if (!Number.isFinite(executionId) || executionId <= 0) {
-      setError('Invalid execution ID.');
-      setLoading(false);
-      return;
-    }
-
-    setError(null);
-    setErrorStatus(null);
+    if (!isValidId) return;
     try {
       const data = await executionApi.get(executionId);
       setExecution(data);
+      setError(null);
+      setErrorStatus(null);
       workflowApi
         .get(data.workflowId)
         .then((wf) => setWorkflowName(wf.name))
@@ -106,12 +107,51 @@ export function ExecutionDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [executionId]);
+  }, [isValidId, executionId]);
+
+  const handleReload = () => {
+    setLoading(true);
+    setError(null);
+    setErrorStatus(null);
+    setReloadTick((n) => n + 1);
+  };
 
   useEffect(() => {
-    setLoading(true);
-    void loadDetail();
-  }, [loadDetail]);
+    if (!isValidId) return;
+    let active = true;
+    executionApi
+      .get(executionId)
+      .then((data) => {
+        if (!active) return;
+        setExecution(data);
+        setError(null);
+        setErrorStatus(null);
+        workflowApi
+          .get(data.workflowId)
+          .then((wf) => {
+            if (active) setWorkflowName(wf.name);
+          })
+          .catch(() => {
+            if (active) setWorkflowName(`Workflow #${data.workflowId}`);
+          });
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError) {
+          setErrorStatus(err.status);
+          setError(err.message);
+        } else {
+          setError('Failed to load execution detail.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isValidId, executionId, reloadTick]);
 
   const isRunning = execution?.status === ExecutionStatus.Running;
 
@@ -175,6 +215,17 @@ export function ExecutionDetailPage() {
     }
   };
 
+  if (!isValidId) {
+    return (
+      <div className="form-stack">
+        <ErrorAlert message="Invalid execution ID." />
+        <Link to="/executions" className="btn btn-secondary" style={{ alignSelf: 'flex-start' }}>
+          <ArrowLeft size={14} />
+          <span>Back to Executions</span>
+        </Link>
+      </div>
+    );
+  }
   if (loading) return <LoadingState message="Loading execution details..." />;
   if (errorStatus === 403) {
     return <ForbiddenState message={error ?? undefined} backTo="/executions" backLabel="Back to Executions" />;
@@ -182,7 +233,7 @@ export function ExecutionDetailPage() {
   if (error || !execution) {
     return (
       <div className="form-stack">
-        <ErrorAlert message={error ?? 'Execution not found.'} onRetry={() => void loadDetail()} />
+        <ErrorAlert message={error ?? 'Execution not found.'} onRetry={handleReload} />
         <Link to="/executions" className="btn btn-secondary" style={{ alignSelf: 'flex-start' }}>
           <ArrowLeft size={14} />
           <span>Back to Executions</span>

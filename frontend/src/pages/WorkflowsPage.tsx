@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ConfirmModal,
@@ -19,9 +19,9 @@ import {
   ErrorAlert,
   LoadingState,
   WorkflowStatusBadge,
-  useToast,
 } from '../components/UiStates';
-import { useAuth } from '../features/auth/AuthContext';
+import { useToast } from '../components/useToast';
+import { useAuth } from '../features/auth/useAuth';
 import { ApiError } from '../services/apiClient';
 import { workflowApi } from '../services/workflowApi';
 import {
@@ -53,23 +53,35 @@ export function WorkflowsPage() {
   const [deleteTarget, setDeleteTarget] = useState<WorkflowResponseDto | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [modalBusy, setModalBusy] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
-  const loadWorkflows = useCallback(async () => {
+  const handleRefresh = () => {
     setLoading(true);
     setError(null);
-    try {
-      const data = await workflowApi.list();
-      setWorkflows(data);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load workflows.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    setReloadTick((n) => n + 1);
+  };
 
   useEffect(() => {
-    void loadWorkflows();
-  }, [loadWorkflows]);
+    let active = true;
+    workflowApi
+      .list()
+      .then((data) => {
+        if (!active) return;
+        setWorkflows(data);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof ApiError ? err.message : 'Failed to load workflows.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadTick]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -174,7 +186,7 @@ export function WorkflowsPage() {
   };
 
   if (loading) return <LoadingState message="Loading workflows..." />;
-  if (error) return <ErrorAlert message={error} onRetry={() => void loadWorkflows()} />;
+  if (error) return <ErrorAlert message={error} onRetry={handleRefresh} />;
 
   return (
     <div>

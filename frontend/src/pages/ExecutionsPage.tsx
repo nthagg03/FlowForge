@@ -7,8 +7,8 @@ import {
   ExecutionStatusBadge,
   ForbiddenState,
   LoadingState,
-  useToast,
 } from '../components/UiStates';
+import { useToast } from '../components/useToast';
 import { ApiError } from '../services/apiClient';
 import { executionApi } from '../services/executionApi';
 import { workflowApi } from '../services/workflowApi';
@@ -25,7 +25,11 @@ import {
 const PAGE_SIZE = 12;
 
 export function ExecutionsPage() {
-  const { id: routeWorkflowId } = useParams();
+  const { id } = useParams();
+  return <ExecutionsView key={id ?? 'all'} routeWorkflowId={id} />;
+}
+
+function ExecutionsView({ routeWorkflowId }: { routeWorkflowId?: string }) {
   const isScoped = routeWorkflowId !== undefined;
   const scopedWorkflowId = isScoped ? Number(routeWorkflowId) : undefined;
   const hasInvalidRouteId = isScoped && (!Number.isFinite(scopedWorkflowId) || (scopedWorkflowId ?? 0) <= 0);
@@ -35,7 +39,7 @@ export function ExecutionsPage() {
   const [workflows, setWorkflows] = useState<WorkflowResponseDto[]>([]);
   const [scopedWorkflowName, setScopedWorkflowName] = useState<string | null>(null);
   const [result, setResult] = useState<PagedResultDto<ExecutionListItemDto> | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasInvalidRouteId);
   const [error, setError] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
@@ -45,13 +49,7 @@ export function ExecutionsPage() {
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
-
-  useEffect(() => {
-    setPage(1);
-    setScopedWorkflowName(null);
-    setError(null);
-    setErrorStatus(null);
-  }, [scopedWorkflowId]);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     if (isScoped) return;
@@ -78,30 +76,29 @@ export function ExecutionsPage() {
     };
   }, [isScoped, hasInvalidRouteId, scopedWorkflowId]);
 
-  const loadExecutions = useCallback(async () => {
-    if (hasInvalidRouteId) {
-      setError('Invalid workflow ID.');
-      setErrorStatus(400);
-      setLoading(false);
-      return;
-    }
+  const buildQueryParams = useCallback(
+    () => ({
+      workflowId: isScoped
+        ? scopedWorkflowId
+        : workflowFilter === 'all'
+          ? undefined
+          : Number(workflowFilter),
+      status: statusFilter === 'all' ? undefined : (Number(statusFilter) as ExecutionStatus),
+      from: fromDate ? new Date(fromDate).toISOString() : undefined,
+      to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
+      page,
+      pageSize: PAGE_SIZE,
+    }),
+    [isScoped, scopedWorkflowId, workflowFilter, statusFilter, fromDate, toDate, page],
+  );
 
-    setError(null);
-    setErrorStatus(null);
+  const fetchExecutions = useCallback(async () => {
+    if (hasInvalidRouteId) return;
     try {
-      const data = await executionApi.list({
-        workflowId: isScoped
-          ? scopedWorkflowId
-          : workflowFilter === 'all'
-            ? undefined
-            : Number(workflowFilter),
-        status: statusFilter === 'all' ? undefined : (Number(statusFilter) as ExecutionStatus),
-        from: fromDate ? new Date(fromDate).toISOString() : undefined,
-        to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
-        page,
-        pageSize: PAGE_SIZE,
-      });
+      const data = await executionApi.list(buildQueryParams());
       setResult(data);
+      setError(null);
+      setErrorStatus(null);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorStatus(err.status);
@@ -112,11 +109,42 @@ export function ExecutionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [hasInvalidRouteId, isScoped, scopedWorkflowId, workflowFilter, statusFilter, fromDate, toDate, page]);
+  }, [hasInvalidRouteId, buildQueryParams]);
+
+  const handleRefresh = () => {
+    setError(null);
+    setErrorStatus(null);
+    setReloadTick((n) => n + 1);
+  };
 
   useEffect(() => {
-    void loadExecutions();
-  }, [loadExecutions]);
+    if (hasInvalidRouteId) return;
+    let active = true;
+    executionApi
+      .list(buildQueryParams())
+      .then((data) => {
+        if (!active) return;
+        setResult(data);
+        setError(null);
+        setErrorStatus(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError) {
+          setErrorStatus(err.status);
+          setError(err.message);
+        } else {
+          setError('Failed to load executions.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [hasInvalidRouteId, buildQueryParams, reloadTick]);
 
   const hasRunning = result?.items.some((e) => e.status === ExecutionStatus.Running) ?? false;
 
@@ -124,24 +152,36 @@ export function ExecutionsPage() {
   useEffect(() => {
     if (!hasRunning) return;
     const timer = window.setInterval(() => {
-      void loadExecutions();
+      void fetchExecutions();
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [hasRunning, loadExecutions]);
+  }, [hasRunning, fetchExecutions]);
 
   const handleCancel = async (executionId: number) => {
     setCancellingId(executionId);
     try {
       await executionApi.cancel(executionId);
       notify(`Cancellation requested for execution #${executionId}.`, 'info');
-      void loadExecutions();
+      void fetchExecutions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to cancel execution.', 'error');
-      void loadExecutions();
+      void fetchExecutions();
     } finally {
       setCancellingId(null);
     }
   };
+
+  if (hasInvalidRouteId) {
+    return (
+      <div className="form-stack">
+        <ErrorAlert message="Invalid workflow ID." />
+        <Link to="/workflows" className="btn btn-secondary" style={{ alignSelf: 'flex-start' }}>
+          <ArrowLeft size={14} />
+          <span>Back to Workflows</span>
+        </Link>
+      </div>
+    );
+  }
 
   if (errorStatus === 403) {
     return <ForbiddenState message={error ?? undefined} backTo="/workflows" backLabel="Back to Workflows" />;
@@ -252,7 +292,7 @@ export function ExecutionsPage() {
             type="button"
             className="btn btn-primary btn-sm"
             style={{ marginLeft: 'auto' }}
-            onClick={() => void loadExecutions()}
+            onClick={handleRefresh}
           >
             <RefreshCw size={14} />
             <span>Refresh</span>
@@ -263,7 +303,7 @@ export function ExecutionsPage() {
           <LoadingState message="Loading execution history..." />
         ) : error ? (
           <div style={{ padding: 20 }}>
-            <ErrorAlert message={error} onRetry={() => void loadExecutions()} />
+            <ErrorAlert message={error} onRetry={handleRefresh} />
           </div>
         ) : !result || result.items.length === 0 ? (
           <div style={{ padding: 24 }}>

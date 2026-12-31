@@ -16,10 +16,10 @@ export const authApi = {
       skipAuth: true,
     }),
 
-  logout: (refreshToken: string) =>
+  logout: () =>
     apiRequest<void>('/api/auth/logout', {
       method: 'POST',
-      body: { refreshToken },
+      body: {},
     }),
 
   me: () => apiRequest<CurrentUserDto>('/api/auth/me'),

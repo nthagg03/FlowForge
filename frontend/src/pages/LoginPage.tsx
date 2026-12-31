@@ -1,7 +1,7 @@
 import { Eye, EyeOff, Lock, Mail, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { useAuth } from '../features/auth/AuthContext';
+import { useAuth } from '../features/auth/useAuth';
 import { ApiError } from '../services/apiClient';
 
 interface LocationState {
