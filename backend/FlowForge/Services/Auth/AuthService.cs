@@ -65,6 +65,11 @@ public class AuthService : IAuthService
 
     public async Task<AuthResponseDto> RefreshAsync(RefreshTokenRequestDto dto)
     {
+        if (string.IsNullOrWhiteSpace(dto.RefreshToken))
+        {
+            throw new UnauthorizedException("Refresh token is invalid or expired.");
+        }
+
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var hash = HashToken(dto.RefreshToken);
         var stored = await _userRepository.GetRefreshTokenByHashAsync(hash);
@@ -96,6 +101,11 @@ public class AuthService : IAuthService
 
     public async Task LogoutAsync(RefreshTokenRequestDto dto, int currentUserId)
     {
+        if (string.IsNullOrWhiteSpace(dto.RefreshToken))
+        {
+            return;
+        }
+
         var hash = HashToken(dto.RefreshToken);
         var stored = await _userRepository.GetRefreshTokenByHashAsync(hash);
         if (stored is null || stored.UserId != currentUserId || stored.RevokedAtUtc is not null)
