@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.RateLimiting;
 using FlowForge.Data;
@@ -42,9 +43,19 @@ if (hangfireEnabled)
 }
 
 // Data Protection for encrypting Step ConfigJson at rest — keys persisted durably in SQL Server
-builder.Services.AddDataProtection()
+var dataProtectionBuilder = builder.Services.AddDataProtection()
     .SetApplicationName("FlowForge")
     .PersistKeysToDbContext<AppDbContext>();
+
+var dpCertPath = builder.Configuration["DataProtection:CertificatePath"];
+if (!string.IsNullOrWhiteSpace(dpCertPath))
+{
+    var dpCertPassword = builder.Configuration["DataProtection:CertificatePassword"];
+    var dpCert = X509CertificateLoader.LoadPkcs12FromFile(dpCertPath, dpCertPassword);
+    dataProtectionBuilder
+        .ProtectKeysWithCertificate(dpCert)
+        .UnprotectKeysWithAnyCertificate(dpCert);
+}
 builder.Services.AddSingleton<IConfigProtectionService, ConfigProtectionService>();
 
 // Repositories
@@ -223,7 +234,8 @@ builder.Services.AddCors(options =>
         {
             policy.WithOrigins(allowedOrigins)
                 .AllowAnyHeader()
-                .AllowAnyMethod();
+                .AllowAnyMethod()
+                .AllowCredentials();
         }
     });
 });

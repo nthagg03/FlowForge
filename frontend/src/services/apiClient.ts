@@ -1,8 +1,10 @@
-const ACCESS_TOKEN_KEY = 'flowforge_access_token';
-const REFRESH_TOKEN_KEY = 'flowforge_refresh_token';
+import type { AuthResponseDto } from '../types/api';
 
 const RAW_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
 export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
+
+// Keep the short-lived access token in JS memory only; refresh tokens live in an HttpOnly cookie.
+let inMemoryAccessToken: string | null = null;
 
 export class ApiError extends Error {
   status: number;
@@ -17,23 +19,15 @@ export class ApiError extends Error {
 }
 
 export function getAccessToken(): string | null {
-  return localStorage.getItem(ACCESS_TOKEN_KEY);
+  return inMemoryAccessToken;
 }
 
-export function getRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_TOKEN_KEY);
-}
-
-export function setTokens(accessToken: string, refreshToken?: string | null): void {
-  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
-  if (refreshToken) {
-    localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
-  }
+export function setAccessToken(accessToken: string): void {
+  inMemoryAccessToken = accessToken;
 }
 
 export function clearTokens(): void {
-  localStorage.removeItem(ACCESS_TOKEN_KEY);
-  localStorage.removeItem(REFRESH_TOKEN_KEY);
+  inMemoryAccessToken = null;
 }
 
 type SessionExpiredListener = () => void;
@@ -43,20 +37,18 @@ export function registerSessionExpiredHandler(handler: SessionExpiredListener | 
   onSessionExpired = handler;
 }
 
-let refreshPromise: Promise<string | null> | null = null;
+let refreshPromise: Promise<AuthResponseDto | null> | null = null;
 
-async function refreshAccessToken(): Promise<string | null> {
+export async function refreshSession(): Promise<AuthResponseDto | null> {
   if (refreshPromise) return refreshPromise;
-
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) return null;
 
   refreshPromise = (async () => {
     try {
       const response = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
+        body: '{}',
       });
 
       if (!response.ok) {
@@ -64,12 +56,9 @@ async function refreshAccessToken(): Promise<string | null> {
         return null;
       }
 
-      const data = (await response.json()) as {
-        accessToken: string;
-        refreshToken?: string | null;
-      };
-      setTokens(data.accessToken, data.refreshToken);
-      return data.accessToken;
+      const data = (await response.json()) as AuthResponseDto;
+      setAccessToken(data.accessToken);
+      return data;
     } catch {
       return null;
     } finally {
@@ -138,6 +127,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const doFetch = (reqHeaders: Headers) =>
     fetch(`${API_BASE_URL}${path}`, {
       ...rest,
+      credentials: 'include',
       headers: reqHeaders,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -152,14 +142,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const shouldAttemptRefresh =
     response.status === 401 &&
     !skipAuth &&
-    !SKIP_REFRESH_PATHS.some((p) => path.startsWith(p)) &&
-    Boolean(getRefreshToken());
+    !SKIP_REFRESH_PATHS.some((p) => path.startsWith(p));
 
   if (shouldAttemptRefresh) {
-    const nextToken = await refreshAccessToken();
-    if (nextToken) {
+    const refreshed = await refreshSession();
+    if (refreshed?.accessToken) {
       const retryHeaders = new Headers(headers);
-      retryHeaders.set('Authorization', `Bearer ${nextToken}`);
+      retryHeaders.set('Authorization', `Bearer ${refreshed.accessToken}`);
       try {
         response = await doFetch(retryHeaders);
       } catch {

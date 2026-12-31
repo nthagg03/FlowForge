@@ -1,32 +1,14 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   clearTokens,
   getAccessToken,
-  getRefreshToken,
+  refreshSession,
   registerSessionExpiredHandler,
-  setTokens,
+  setAccessToken,
 } from '../../services/apiClient';
 import { authApi } from '../../services/authApi';
 import { UserRole, type CurrentUserDto } from '../../types/api';
-
-interface AuthContextValue {
-  user: CurrentUserDto | null;
-  loading: boolean;
-  sessionExpiredMessage: string | null;
-  clearSessionExpiredMessage: () => void;
-  login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<void>;
-  logout: () => Promise<void>;
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null);
+import { AuthContext } from './useAuth';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<CurrentUserDto | null>(null);
@@ -47,14 +29,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let active = true;
 
     async function restoreSession() {
-      if (!getAccessToken() && !getRefreshToken()) {
-        if (active) setLoading(false);
-        return;
-      }
-
       try {
-        const me = await authApi.me();
-        if (active) setUser(me);
+        if (getAccessToken()) {
+          const me = await authApi.me();
+          if (active) setUser(me);
+          return;
+        }
+
+        const refreshed = await refreshSession();
+        if (!active) return;
+
+        if (refreshed) {
+          setUser({
+            userId: refreshed.userId,
+            email: refreshed.email,
+            isAdmin: refreshed.role === UserRole.Admin,
+          });
+        } else {
+          setUser(null);
+        }
       } catch {
         clearTokens();
         if (active) setUser(null);
@@ -71,7 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const response = await authApi.login(email, password);
-    setTokens(response.accessToken, response.refreshToken);
+    setAccessToken(response.accessToken);
     setSessionExpiredMessage(null);
     setUser({
       userId: response.userId,
@@ -82,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(async (email: string, password: string) => {
     const response = await authApi.register(email, password);
-    setTokens(response.accessToken, response.refreshToken);
+    setAccessToken(response.accessToken);
     setSessionExpiredMessage(null);
     setUser({
       userId: response.userId,
@@ -92,10 +85,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    const refreshToken = getRefreshToken();
     try {
-      if (refreshToken && getAccessToken()) {
-        await authApi.logout(refreshToken);
+      if (getAccessToken()) {
+        await authApi.logout();
       }
     } catch {
       // Clear local session even if server logout fails.
@@ -125,10 +117,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
-  return ctx;
 }

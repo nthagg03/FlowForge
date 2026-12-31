@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using FlowForge.Data;
 using FlowForge.Models.DTOs;
@@ -665,6 +667,101 @@ public class ApiIntegrationTests
             started.TrySetResult();
             await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
             return FlowForge.Services.ExecutionEngine.ActionExecutionResult.Succeeded("should-not-complete");
+        }
+    }
+
+    [Fact]
+    public async Task AuthEndpoints_SetHttpOnlyRefreshCookie_AndSupportCookieOnlyRefreshAndLogout()
+    {
+        await using var smtp = new LocalTestSmtpServer();
+        await using var factory = new FlowForgeWebApplicationFactory("Production", smtp.Port);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            HandleCookies = true
+        });
+
+        var registerResp = await client.PostAsJsonAsync("/api/auth/register", new
+        {
+            email = "cookie-user@example.com",
+            password = "Password@123"
+        });
+        Assert.Equal(HttpStatusCode.Created, registerResp.StatusCode);
+
+        var setCookie = Assert.Single(registerResp.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("flowforge_refresh_token=", setCookie, StringComparison.Ordinal);
+        Assert.Contains("httponly", setCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", setCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("path=/api/auth", setCookie, StringComparison.OrdinalIgnoreCase);
+
+        // Cookie-only refresh (empty JSON body) returns new tokens and rotates the cookie
+        var refreshResp = await client.PostAsJsonAsync("/api/auth/refresh", new { });
+        Assert.Equal(HttpStatusCode.OK, refreshResp.StatusCode);
+        var refreshed = (await refreshResp.Content.ReadFromJsonAsync<AuthResponseDto>())!;
+        Assert.False(string.IsNullOrWhiteSpace(refreshed.AccessToken));
+        var rotatedCookie = Assert.Single(refreshResp.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("flowforge_refresh_token=", rotatedCookie, StringComparison.Ordinal);
+        Assert.Contains("httponly", rotatedCookie, StringComparison.OrdinalIgnoreCase);
+
+        // Cookie-only logout revokes the refresh token and clears the cookie
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", refreshed.AccessToken);
+        var logoutResp = await client.PostAsJsonAsync("/api/auth/logout", new { });
+        Assert.Equal(HttpStatusCode.NoContent, logoutResp.StatusCode);
+        var clearedCookie = Assert.Single(logoutResp.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("flowforge_refresh_token=;", clearedCookie, StringComparison.OrdinalIgnoreCase);
+
+        // Refresh after logout fails with 401
+        client.DefaultRequestHeaders.Authorization = null;
+        var afterLogoutRefresh = await client.PostAsJsonAsync("/api/auth/refresh", new { });
+        Assert.Equal(HttpStatusCode.Unauthorized, afterLogoutRefresh.StatusCode);
+    }
+
+    [Fact]
+    public async Task DataProtection_WithConfiguredCertificate_EncryptsStoredKeysInDatabase()
+    {
+        const string certPassword = "TempCertPassword!2026";
+        var tempCertPath = Path.Combine(Path.GetTempPath(), $"flowforge-dp-test-{Guid.NewGuid():N}.pfx");
+
+        using (var rsa = RSA.Create(2048))
+        {
+            var req = new CertificateRequest("CN=FlowForge-DP-Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+            await File.WriteAllBytesAsync(tempCertPath, cert.Export(X509ContentType.Pfx, certPassword));
+        }
+
+        try
+        {
+            await using var smtp = new LocalTestSmtpServer();
+            await using var factory = new FlowForgeWebApplicationFactory(
+                "Production",
+                smtp.Port,
+                extraSettings: new Dictionary<string, string>
+                {
+                    ["DataProtection:CertificatePath"] = tempCertPath,
+                    ["DataProtection:CertificatePassword"] = certPassword
+                });
+
+            using var scope = factory.Services.CreateScope();
+            var protector = scope.ServiceProvider.GetRequiredService<IConfigProtectionService>();
+            const string secretConfig = "{\"url\":\"https://example.com\",\"method\":\"GET\",\"headers\":{\"Authorization\":\"Bearer top-secret\"}}";
+            var protectedConfig = protector.Protect(secretConfig);
+            Assert.StartsWith("enc:v1:", protectedConfig, StringComparison.Ordinal);
+            Assert.Equal(secretConfig, protector.Unprotect(protectedConfig));
+
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var storedKeys = await db.DataProtectionKeys.AsNoTracking().ToListAsync();
+            Assert.NotEmpty(storedKeys);
+            Assert.All(storedKeys, key =>
+            {
+                Assert.NotNull(key.Xml);
+                Assert.Contains("encryptedKey", key.Xml, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+        finally
+        {
+            if (File.Exists(tempCertPath))
+            {
+                File.Delete(tempCertPath);
+            }
         }
     }
 

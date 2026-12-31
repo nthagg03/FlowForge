@@ -8,7 +8,7 @@ import {
   Play,
   RefreshCw,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   EmptyState,
@@ -142,27 +142,39 @@ export function DashboardPage() {
   const [summary, setSummary] = useState<DashboardSummaryDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
-  const loadSummary = useCallback(async () => {
+  const handleRefresh = () => {
     setLoading(true);
     setError(null);
-    try {
-      const data = await workflowApi.getDashboardSummary();
-      setSummary(data);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load dashboard summary.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    setReloadTick((n) => n + 1);
+  };
 
   useEffect(() => {
-    void loadSummary();
-  }, [loadSummary]);
+    let active = true;
+    workflowApi
+      .getDashboardSummary()
+      .then((data) => {
+        if (!active) return;
+        setSummary(data);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof ApiError ? err.message : 'Failed to load dashboard summary.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadTick]);
 
   if (loading) return <LoadingState message="Loading dashboard..." />;
   if (error || !summary) {
-    return <ErrorAlert message={error ?? 'No dashboard data available.'} onRetry={() => void loadSummary()} />;
+    return <ErrorAlert message={error ?? 'No dashboard data available.'} onRetry={handleRefresh} />;
   }
 
   return (
@@ -172,7 +184,7 @@ export function DashboardPage() {
           <h1>Dashboard</h1>
           <p className="page-subtitle">Overview of your workflows and executions</p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadSummary()}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={handleRefresh}>
           <RefreshCw size={14} />
           <span>Refresh</span>
         </button>

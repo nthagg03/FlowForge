@@ -1,6 +1,6 @@
 import { Hash, LogOut, Mail, ShieldCheck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../features/auth/AuthContext';
+import { useAuth } from '../features/auth/useAuth';
 
 function getDisplayName(email: string): string {
   const local = email.split('@')[0] || 'User';
