@@ -71,7 +71,9 @@ services:
       Jwt__Key: "${JWT_KEY:?Set JWT_KEY (>= 32 chars) in .env}"
       Jwt__Issuer: "${JWT_ISSUER:-FlowForge}"
       Jwt__Audience: "${JWT_AUDIENCE:-FlowForge}"
-      Jwt__ExpirationMinutes: "${JWT_EXPIRATION_MINUTES:-60}"
+      Jwt__ExpirationMinutes: "${JWT_EXPIRATION_MINUTES:-15}"
+      Jwt__RefreshCookieSecure: "${JWT_REFRESH_COOKIE_SECURE:-}"
+      AllowedHosts: "${ALLOWED_HOSTS:-*}"
       Cors__AllowedOrigins__0: "${CORS_ALLOWED_ORIGIN:-http://localhost:5173}"
       ForwardedHeaders__KnownProxies__0: "172.28.0.10"
       DataProtection__CertificatePath: "${DP_CERT_PATH:-}"
@@ -104,7 +106,7 @@ services:
       api:
         condition: service_started
     ports:
-      - "${FRONTEND_PORT:-3000}:80"
+      - "${FRONTEND_PORT:-3000}:8080"
 
 networks:
   flowforge-net:
